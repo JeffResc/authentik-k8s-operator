@@ -27,7 +27,7 @@ dump_debug() {
     kubectl logs -n "${OPERATOR_NAMESPACE}" deployment/authentik-operator --tail=200 2>/dev/null || true
     echo ""
     echo "=== DEBUG: Authentik server logs ==="
-    kubectl logs -n "${AUTHENTIK_NAMESPACE}" -l app.kubernetes.io/name=authentik -c authentik --tail=100 2>/dev/null || true
+    kubectl logs -n "${AUTHENTIK_NAMESPACE}" -l app.kubernetes.io/name=authentik --all-containers --prefix --tail=100 2>/dev/null || true
     echo ""
     echo "=== DEBUG: Cleanup pod logs ==="
     kubectl logs webhook-cleanup-test -n "${OPERATOR_NAMESPACE}" 2>/dev/null || true
@@ -89,7 +89,8 @@ kubectl create secret generic authentik-bootstrap-secret \
     --namespace "${AUTHENTIK_NAMESPACE}" \
     --from-literal=AUTHENTIK_SECRET_KEY="e2e-test-secret-key-not-for-production-use" \
     --from-literal=AUTHENTIK_BOOTSTRAP_PASSWORD="e2e-admin-password" \
-    --from-literal=AUTHENTIK_BOOTSTRAP_TOKEN="${AUTHENTIK_TOKEN}"
+    --from-literal=AUTHENTIK_BOOTSTRAP_TOKEN="${AUTHENTIK_TOKEN}" \
+    --from-literal=AUTHENTIK_WEB__BASE_URL="http://authentik-server.${AUTHENTIK_NAMESPACE}.svc.cluster.local"
 
 helm install authentik authentik/authentik \
     --namespace "${AUTHENTIK_NAMESPACE}" \
