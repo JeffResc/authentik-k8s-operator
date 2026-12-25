@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.2.11](https://github.com/JeffResc/authentik-k8s-operator/compare/v0.2.10...v0.2.11) (2026-12-25)
+
+
+### Bug Fixes
+
+* **deps:** bump golang.org/x/net to v0.64.0 for GO-2026-7051 ([e68ac8b](https://github.com/JeffResc/authentik-k8s-operator/commit/e68ac8bb2ff59816dcaccd8f7232a4efd8506791))
+* **deps:** update module goauthentik.io/api/v3 to v3.2026110.1 ([bb89aa6](https://github.com/JeffResc/authentik-k8s-operator/commit/bb89aa6f2f702cd563ce7fdca347eef21e0402c7))
+* **deps:** update module goauthentik.io/api/v3 to v3.2026110.1 ([eb9e03a](https://github.com/JeffResc/authentik-k8s-operator/commit/eb9e03af647a671f43e886e1a00e8172701164ca))
+
+
+### Miscellaneous
+
+* **deps:** update actions/setup-go digest to d8cbb80 ([50de3dc](https://github.com/JeffResc/authentik-k8s-operator/commit/50de3dcac62a4f9ac35aa1932abb31158c62ecc1))
+* **deps:** update actions/setup-go digest to d8cbb80 ([8ad14d9](https://github.com/JeffResc/authentik-k8s-operator/commit/8ad14d9f42dbfc68bcaa31880cdfc7ac3bf90e96))
+* **deps:** update codecov/codecov-action digest to 84b9289 ([#316](https://github.com/JeffResc/authentik-k8s-operator/issues/316)) ([6d73c8a](https://github.com/JeffResc/authentik-k8s-operator/commit/6d73c8aa9f11698d1c4aaa6fdf3b5936259ba23b))
+* **deps:** update dependency helm to v4.3.3 ([fd56549](https://github.com/JeffResc/authentik-k8s-operator/commit/fd56549f9056803a0246704374b3b072886f8262))
+* **deps:** update dependency helm to v4.3.3 ([33b759c](https://github.com/JeffResc/authentik-k8s-operator/commit/33b759cf7e36e9f1e288648af651902a6252bcb4))
+* **deps:** update gcr.io/distroless/static:nonroot docker digest to 8ce6dd8 ([526c3e3](https://github.com/JeffResc/authentik-k8s-operator/commit/526c3e35ab4646fa3cb5d5dbfe7010813d379783))
+* **deps:** update gcr.io/distroless/static:nonroot docker digest to 8ce6dd8 ([2ec1dfd](https://github.com/JeffResc/authentik-k8s-operator/commit/2ec1dfdd7c48e6c8189b3d8861bc70b3fc7f3833))
+* **deps:** update go-toolchain ([fd7e576](https://github.com/JeffResc/authentik-k8s-operator/commit/fd7e576fe4c2b0a3b7faa7a680e50854d573a023))
+* **deps:** update go-toolchain ([4d8cb94](https://github.com/JeffResc/authentik-k8s-operator/commit/4d8cb942f82a3832ccdc3ff45bf2832ce882299f))
+* **deps:** update golangci/golangci-lint-action action to v10 ([3cccdbc](https://github.com/JeffResc/authentik-k8s-operator/commit/3cccdbccedcfd1cd6c63804aaad54a304377855d))
+* **deps:** update golangci/golangci-lint-action action to v10 ([c9429d5](https://github.com/JeffResc/authentik-k8s-operator/commit/c9429d5a43d9e57efcda514ea703096bdc5cfa3b))
+* **deps:** update googleapis/release-please-action digest to 27f1e90 ([9494644](https://github.com/JeffResc/authentik-k8s-operator/commit/949464468f5e2de18587b3e28e42c57c652b7877))
+* **deps:** update googleapis/release-please-action digest to 27f1e90 ([91ec7b9](https://github.com/JeffResc/authentik-k8s-operator/commit/91ec7b93d2503843f6cddf41f08eaf8be1c1ad19))
+
 ## [0.2.10](https://github.com/JeffResc/authentik-k8s-operator/compare/v0.2.9...v0.2.10) (2026-11-14)
 
 
