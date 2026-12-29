@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 
 	api "goauthentik.io/api/v3"
 )
@@ -109,6 +110,16 @@ func (c *APIClient) UpdateGroup(ctx context.Context, uid string, opts *GroupOpti
 		return nil, extractAPIError(err, "failed to update group")
 	}
 	return &GroupInfo{UID: group.Pk, Name: group.Name}, nil
+}
+
+// IsGroupBound reports whether a policy binding uses the group. Authentik deletes
+// the bindings of a group together with the group.
+func (c *APIClient) IsGroupBound(ctx context.Context, uid string) (bool, error) {
+	usedBy, _, err := c.api.CoreAPI.CoreGroupsUsedByList(ctx, uid).Execute()
+	if err != nil {
+		return false, extractAPIError(err, "failed to list the objects that use the group")
+	}
+	return slices.ContainsFunc(usedBy, func(u api.UsedBy) bool { return u.GetModelName() == "policybinding" }), nil
 }
 
 // DeleteGroup deletes a group by UUID

@@ -3,7 +3,9 @@ package template
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"text/template"
 	"text/template/parse"
@@ -13,9 +15,17 @@ import (
 )
 
 const (
-	// maxRenderedBytes caps the rendered output and every string that the
-	// expanding builtins produce. 1 MiB is also the Kubernetes Secret size limit.
+	// maxRenderedBytes caps the rendered output, the total size of the strings
+	// that the expanding builtins produce in one execution, and the total size of
+	// the decoded values. 1 MiB is also the Kubernetes Secret size limit.
 	maxRenderedBytes = 1 << 20
+	// maxTemplateBytes caps the template before it is parsed. The CRDs have the same limit.
+	maxTemplateBytes = 64 << 10
+	// maxSecretKeys caps the number of keys in the rendered YAML.
+	maxSecretKeys = 1024
+	// maxYAMLSeparators caps the characters that can start a YAML node, and with
+	// them the memory that the YAML parser uses.
+	maxYAMLSeparators = 32 << 10
 	// renderTimeout caps the wall-clock time of one template execution.
 	renderTimeout = time.Second
 	// guardFunc is the function that execute injects at the start of every
@@ -26,9 +36,14 @@ const (
 )
 
 var (
-	errOutputLimit = fmt.Errorf("rendered output exceeds %d bytes", maxRenderedBytes)
-	errValueLimit  = fmt.Errorf("template value exceeds %d bytes", maxRenderedBytes)
-	errDeadline    = fmt.Errorf("template execution exceeded %s deadline", renderTimeout)
+	errTemplateLimit = fmt.Errorf("template exceeds %d bytes", maxTemplateBytes)
+	errRecursion     = errors.New("a template must not call itself")
+	errOutputLimit   = fmt.Errorf("rendered output exceeds %d bytes", maxRenderedBytes)
+	errValueLimit    = fmt.Errorf("total size of template values exceeds %d bytes", maxRenderedBytes)
+	errDeadline      = fmt.Errorf("template execution exceeded %s deadline", renderTimeout)
+	errKeyLimit      = fmt.Errorf("rendered YAML exceeds %d keys", maxSecretKeys)
+	errYAMLLimit     = fmt.Errorf("rendered YAML exceeds %d separators", maxYAMLSeparators)
+	errSecretLimit   = fmt.Errorf("total size of secret values exceeds %d bytes", maxRenderedBytes)
 )
 
 // SecretData contains the data available for secret templates
@@ -77,9 +92,28 @@ func RenderSecretData(templateStr string, data SecretData) (map[string][]byte, e
 		return nil, err
 	}
 
-	// Parse the rendered template as YAML key: value pairs
+	return decodeSecretData(out)
+}
+
+// decodeSecretData parses rendered YAML key: value pairs with bounded memory.
+// The decoder compares every pair of keys and copies the target of every alias,
+// so decodeSecretData checks the parsed nodes before it decodes them.
+func decodeSecretData(rendered []byte) (map[string][]byte, error) {
+	if countSeparators(rendered) > maxYAMLSeparators {
+		return nil, errYAMLLimit
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(rendered, &doc); err != nil {
+		return nil, fmt.Errorf("failed to parse rendered template as YAML: %w", err)
+	}
+	if doc.Kind == yaml.DocumentNode && doc.Content[0].Kind == yaml.MappingNode {
+		if err := checkSecretNodes(doc.Content[0].Content); err != nil {
+			return nil, err
+		}
+	}
+
 	var parsed map[string]string
-	if err := yaml.Unmarshal(out, &parsed); err != nil {
+	if err := doc.Decode(&parsed); err != nil {
 		return nil, fmt.Errorf("failed to parse rendered template as YAML: %w", err)
 	}
 
@@ -87,8 +121,48 @@ func RenderSecretData(templateStr string, data SecretData) (map[string][]byte, e
 	for k, v := range parsed {
 		result[k] = []byte(v)
 	}
-
 	return result, nil
+}
+
+// checkSecretNodes checks the alternating key and value nodes of a YAML mapping.
+func checkSecretNodes(nodes []*yaml.Node) error {
+	if len(nodes)/2 > maxSecretKeys {
+		return errKeyLimit
+	}
+	total := 0
+	for i, n := range nodes {
+		if n.Kind == yaml.AliasNode {
+			n = n.Alias
+		}
+		if n.Kind != yaml.ScalarNode {
+			return fmt.Errorf("failed to parse rendered template as YAML: line %d: keys and values must be strings", nodes[i].Line)
+		}
+		if i%2 == 1 {
+			total += len(n.Value)
+		}
+	}
+	if total > maxRenderedBytes {
+		return errSecretLimit
+	}
+	return nil
+}
+
+// countSeparators returns an upper bound on the number of YAML nodes in b. In
+// addition to the first node, every node follows one of these characters.
+func countSeparators(b []byte) int {
+	count := 0
+	for i, c := range b {
+		switch c {
+		case '\n', '\r', ',', ':', '[', '{':
+			count++
+		case '-', '?':
+			// These start a node only in front of white space.
+			if i+1 == len(b) || strings.IndexByte(" \t\r\n", b[i+1]) >= 0 {
+				count++
+			}
+		}
+	}
+	return count
 }
 
 // ValidateTemplate validates that a template string is valid
@@ -97,12 +171,65 @@ func ValidateTemplate(templateStr string) error {
 		return nil // Empty template uses default
 	}
 
-	_, err := template.New("secret").Option("missingkey=error").Parse(templateStr)
-	if err != nil {
+	if _, err := parseTemplate(templateStr, nil); err != nil {
 		return fmt.Errorf("invalid template: %w", err)
 	}
 
 	return nil
+}
+
+// parseTemplate parses templateStr and rejects a template that is too long or calls itself.
+func parseTemplate(templateStr string, funcs template.FuncMap) (*template.Template, error) {
+	if len(templateStr) > maxTemplateBytes {
+		return nil, errTemplateLimit
+	}
+	tmpl, err := template.New("secret").Option("missingkey=error").Funcs(funcs).Parse(templateStr)
+	if err != nil {
+		return nil, err
+	}
+	if callsItself(tmpl) {
+		return nil, errRecursion
+	}
+	return tmpl, nil
+}
+
+// callsItself reports whether a template calls itself, directly or through other
+// templates. text/template permits 100,000 nested calls, and the stack for them
+// can use more memory than the operator has.
+func callsItself(tmpl *template.Template) bool {
+	calls := map[string][]string{}
+	for _, t := range tmpl.Templates() {
+		if t.Tree == nil {
+			continue
+		}
+		walkLists(t.Root, func(list *parse.ListNode) {
+			for _, n := range list.Nodes {
+				if call, ok := n.(*parse.TemplateNode); ok {
+					calls[t.Name()] = append(calls[t.Name()], call.Name)
+				}
+			}
+		})
+	}
+
+	finished := map[string]bool{} // false while the calls of a template are followed
+	var inCycle func(name string) bool
+	inCycle = func(name string) bool {
+		if done, visited := finished[name]; visited {
+			return !done
+		}
+		finished[name] = false
+		if slices.ContainsFunc(calls[name], inCycle) {
+			return true
+		}
+		finished[name] = true
+		return false
+	}
+	for name := range calls {
+		if inCycle(name) {
+			return true
+		}
+	}
+	return false
 }
 
 // execute parses and runs templateStr with bounded output, memory, and time.
@@ -112,11 +239,12 @@ func ValidateTemplate(templateStr string) error {
 // parse tree. Unbounded work needs a loop (range) or repeated template calls,
 // and each iteration or call runs a list, so the guard runs before each one.
 // The builtins that can make a string larger than their input are replaced
-// with versions that reject results above maxRenderedBytes, because values
-// held in variables never reach the output writer.
+// with versions that share one budget, because values held in variables never
+// reach the output writer. They also check the deadline, because one list can
+// contain many calls.
 func execute(templateStr string, data any) ([]byte, error) {
-	var deadline time.Time
-	tmpl, err := template.New("secret").Option("missingkey=error").Funcs(limitedFuncs(&deadline)).Parse(templateStr)
+	b := &budget{}
+	tmpl, err := parseTemplate(templateStr, limitedFuncs(b))
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse template: %w", err)
 	}
@@ -125,15 +253,37 @@ func execute(templateStr string, data any) ([]byte, error) {
 		if t.Tree == nil {
 			continue
 		}
-		guardLists(t.Root)
+		walkLists(t.Root, addGuard)
 	}
 
 	w := &limitedWriter{}
-	deadline = time.Now().Add(renderTimeout)
+	b.deadline = time.Now().Add(renderTimeout)
 	if err := tmpl.Execute(w, data); err != nil {
 		return nil, fmt.Errorf("failed to execute template: %w", err)
 	}
 	return w.buf.Bytes(), nil
+}
+
+// budget limits the time and the total size of the function results of one execution.
+type budget struct {
+	deadline time.Time
+	produced int
+}
+
+func (b *budget) checkDeadline() error {
+	if time.Now().After(b.deadline) {
+		return errDeadline
+	}
+	return nil
+}
+
+// charge subtracts a function result from the budget.
+func (b *budget) charge(s string) (string, error) {
+	b.produced += len(s)
+	if b.produced > maxRenderedBytes {
+		return "", errValueLimit
+	}
+	return s, nil
 }
 
 // limitedWriter buffers output and fails once it would exceed maxRenderedBytes.
@@ -148,24 +298,29 @@ func (w *limitedWriter) Write(p []byte) (int, error) {
 	return w.buf.Write(p)
 }
 
-// guardLists prepends a guardFunc call to list and to every list nested in it.
-func guardLists(list *parse.ListNode) {
+// walkLists calls visit for every list nested in list, and then for list itself.
+func walkLists(list *parse.ListNode, visit func(*parse.ListNode)) {
 	if list == nil {
 		return
 	}
 	for _, n := range list.Nodes {
 		switch n := n.(type) {
 		case *parse.IfNode:
-			guardLists(n.List)
-			guardLists(n.ElseList)
+			walkLists(n.List, visit)
+			walkLists(n.ElseList, visit)
 		case *parse.RangeNode:
-			guardLists(n.List)
-			guardLists(n.ElseList)
+			walkLists(n.List, visit)
+			walkLists(n.ElseList, visit)
 		case *parse.WithNode:
-			guardLists(n.List)
-			guardLists(n.ElseList)
+			walkLists(n.List, visit)
+			walkLists(n.ElseList, visit)
 		}
 	}
+	visit(list)
+}
+
+// addGuard prepends a guardFunc call to list.
+func addGuard(list *parse.ListNode) {
 	guard := &parse.ActionNode{
 		NodeType: parse.NodeAction,
 		Pos:      list.Pos,
@@ -184,20 +339,20 @@ func guardLists(list *parse.ListNode) {
 
 // limitedFuncs returns the deadline guard and size-limited replacements for
 // the builtins that can produce a string larger than their input.
-func limitedFuncs(deadline *time.Time) template.FuncMap {
+func limitedFuncs(b *budget) template.FuncMap {
 	return template.FuncMap{
 		guardFunc: func() (string, error) {
-			if time.Now().After(*deadline) {
-				return "", errDeadline
-			}
-			return "", nil
+			return "", b.checkDeadline()
 		},
-		"print":    limitArgs(fmt.Sprint),
-		"println":  limitArgs(fmt.Sprintln),
-		"html":     limitArgs(template.HTMLEscaper),
-		"js":       limitArgs(template.JSEscaper),
-		"urlquery": limitArgs(template.URLQueryEscaper),
+		"print":    limitArgs(b, fmt.Sprint),
+		"println":  limitArgs(b, fmt.Sprintln),
+		"html":     limitArgs(b, template.HTMLEscaper),
+		"js":       limitArgs(b, template.JSEscaper),
+		"urlquery": limitArgs(b, template.URLQueryEscaper),
 		"printf": func(format string, args ...any) (string, error) {
+			if err := b.checkDeadline(); err != nil {
+				return "", err
+			}
 			total, largest, err := argSizes(args)
 			if err != nil {
 				return "", err
@@ -208,18 +363,22 @@ func limitedFuncs(deadline *time.Time) template.FuncMap {
 			if len(format)+padding+verbs*largest+total > maxRenderedBytes {
 				return "", errValueLimit
 			}
-			return limitResult(fmt.Sprintf(format, args...))
+			return b.charge(fmt.Sprintf(format, args...))
 		},
 	}
 }
 
-// limitArgs wraps f so that it rejects inputs and results above maxRenderedBytes.
-func limitArgs(f func(...any) string) func(...any) (string, error) {
+// limitArgs wraps f so that it rejects inputs above maxRenderedBytes and charges
+// its results to the budget.
+func limitArgs(b *budget, f func(...any) string) func(...any) (string, error) {
 	return func(args ...any) (string, error) {
+		if err := b.checkDeadline(); err != nil {
+			return "", err
+		}
 		if _, _, err := argSizes(args); err != nil {
 			return "", err
 		}
-		return limitResult(f(args...))
+		return b.charge(f(args...))
 	}
 }
 
@@ -234,13 +393,6 @@ func argSizes(args []any) (total, largest int, err error) {
 		}
 	}
 	return total, largest, nil
-}
-
-func limitResult(s string) (string, error) {
-	if len(s) > maxRenderedBytes {
-		return "", errValueLimit
-	}
-	return s, nil
 }
 
 // scanFormat returns the number of verbs in format and an upper bound on the

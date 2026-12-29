@@ -8,10 +8,12 @@ import (
 type OAuth2ProviderSpec struct {
 	// AuthorizationFlow is the flow used for authorization
 	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:Pattern=`^[-a-zA-Z0-9_]+$`
 	AuthorizationFlow string `json:"authorizationFlow"`
 
 	// InvalidationFlow is the flow used for token invalidation/logout
 	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:Pattern=`^[-a-zA-Z0-9_]+$`
 	InvalidationFlow string `json:"invalidationFlow"`
 
 	// RedirectURIs is the list of allowed redirect URIs.
@@ -100,6 +102,7 @@ type SecretSpec struct {
 	// Template is a Go template for custom secret data
 	// If not specified, a default template is used
 	// +optional
+	// +kubebuilder:validation:MaxLength=65536
 	Template string `json:"template,omitempty"`
 }
 

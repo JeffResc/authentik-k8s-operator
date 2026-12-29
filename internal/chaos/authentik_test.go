@@ -25,8 +25,8 @@ const requestLatency = 20 * time.Millisecond
 // at the transport level and no real network I/O happens.
 //
 // It enforces the constraints the operator relies on: provider names, group
-// names, and application slugs are unique, and deleting an application deletes
-// its bindings.
+// names, and application slugs are unique, and deleting an application or a
+// group deletes its bindings.
 type fakeAuthentik struct {
 	mu     sync.Mutex
 	nextID int
@@ -286,8 +286,19 @@ func (a *fakeAuthentik) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		serveCollection(w, req, parts[2:], &a.oauth2, "pk", "name", a.newProvider)
 	case strings.HasPrefix(path, "providers/saml"):
 		serveCollection(w, req, parts[2:], &a.saml, "pk", "name", a.newSAMLProvider)
+	case strings.HasPrefix(path, "core/groups") && strings.HasSuffix(path, "/used_by"):
+		usedBy := []object{}
+		for _, b := range a.bindings {
+			if b["group"] == parts[2] {
+				usedBy = append(usedBy, object{
+					"app": "authentik_policies", "model_name": "policybinding", "pk": b["pk"], "name": "", "action": "cascade",
+				})
+			}
+		}
+		writeJSON(w, http.StatusOK, usedBy)
 	case strings.HasPrefix(path, "core/groups"):
 		serveCollection(w, req, parts[2:], &a.groups, "pk", "name", a.newGroup)
+		a.deleteOrphanedBindings()
 	case strings.HasPrefix(path, "policies/bindings"):
 		serveCollection(w, req, parts[2:], &a.bindings, "pk", "", a.newBinding)
 	case strings.HasPrefix(path, "core/applications"):
@@ -409,6 +420,28 @@ func (a *fakeAuthentik) find(items *[]object, key, value string) []object {
 		}
 	}
 	return out
+}
+
+// deleteOrphanedBindings deletes the bindings of deleted groups. The caller holds the lock.
+func (a *fakeAuthentik) deleteOrphanedBindings() {
+	a.bindings = slices.DeleteFunc(a.bindings, func(b object) bool {
+		return b["group"] != nil && !slices.ContainsFunc(a.groups, func(g object) bool { return g["pk"] == b["group"] })
+	})
+}
+
+// deleteGroup deletes a group like an Authentik administrator does.
+func (a *fakeAuthentik) deleteGroup(name string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.groups = slices.DeleteFunc(a.groups, func(g object) bool { return g["name"] == name })
+	a.deleteOrphanedBindings()
+}
+
+// addGroup creates a group like an Authentik administrator does.
+func (a *fakeAuthentik) addGroup(name string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.groups = append(a.groups, a.newGroup(object{"name": name}))
 }
 
 // boundGroups returns the names of the groups bound to the application, sorted.

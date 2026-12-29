@@ -148,25 +148,16 @@ func (c *APIClient) buildProviderRequest(ctx context.Context, name string, opts 
 		return nil, fmt.Errorf("invalid provider options: %w", err)
 	}
 
-	// Get the authorization flow UUID
-	authFlow, resp, err := c.api.FlowsAPI.FlowsInstancesRetrieve(ctx, opts.AuthorizationFlow).Execute()
+	authFlowPK, err := c.getFlowPK(ctx, "authorization", opts.AuthorizationFlow)
 	if err != nil {
-		if resp != nil && resp.StatusCode == http.StatusNotFound {
-			return nil, fmt.Errorf("authorization flow %q not found", opts.AuthorizationFlow)
-		}
-		return nil, extractAPIError(err, "failed to get authorization flow")
+		return nil, err
+	}
+	invalidationFlowPK, err := c.getFlowPK(ctx, "invalidation", opts.InvalidationFlow)
+	if err != nil {
+		return nil, err
 	}
 
-	// Get the invalidation flow UUID
-	invalidationFlow, resp, err := c.api.FlowsAPI.FlowsInstancesRetrieve(ctx, opts.InvalidationFlow).Execute()
-	if err != nil {
-		if resp != nil && resp.StatusCode == http.StatusNotFound {
-			return nil, fmt.Errorf("invalidation flow %q not found", opts.InvalidationFlow)
-		}
-		return nil, extractAPIError(err, "failed to get invalidation flow")
-	}
-
-	req := api.NewOAuth2ProviderRequest(name, authFlow.Pk, invalidationFlow.Pk, buildRedirectURIs(opts.RedirectURIs))
+	req := api.NewOAuth2ProviderRequest(name, authFlowPK, invalidationFlowPK, buildRedirectURIs(opts.RedirectURIs))
 
 	if opts.ClientType != "" {
 		clientType, err := api.NewClientTypeEnumFromValue(opts.ClientType)

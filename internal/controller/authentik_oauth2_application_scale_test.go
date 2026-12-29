@@ -106,9 +106,13 @@ func (m *trackingMockClient) UpdateApplication(_ context.Context, _, slug, name 
 	m.updateAppCalls++
 	return &authentik.ApplicationInfo{UID: fmt.Sprintf("uid-%s", slug), Slug: slug, Name: name}, nil
 }
+func (m *trackingMockClient) DetachProvider(context.Context, string) error    { return nil }
 func (m *trackingMockClient) DeleteApplication(context.Context, string) error { return nil }
 func (m *trackingMockClient) SyncGroupBindings(context.Context, string, []string) error {
 	return nil
+}
+func (m *trackingMockClient) HasActiveBindings(context.Context, string) (bool, error) {
+	return true, nil
 }
 func (m *trackingMockClient) GetGroupByUID(context.Context, string) (*authentik.GroupInfo, error) {
 	return nil, nil
@@ -121,6 +125,9 @@ func (m *trackingMockClient) CreateGroup(context.Context, *authentik.GroupOption
 }
 func (m *trackingMockClient) UpdateGroup(context.Context, string, *authentik.GroupOptions) (*authentik.GroupInfo, error) {
 	return nil, nil
+}
+func (m *trackingMockClient) IsGroupBound(context.Context, string) (bool, error) {
+	return false, nil
 }
 func (m *trackingMockClient) DeleteGroup(context.Context, string) error { return nil }
 

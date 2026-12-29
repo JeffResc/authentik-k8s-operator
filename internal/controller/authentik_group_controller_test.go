@@ -280,6 +280,37 @@ func TestGroupDeletion_DeleteErrorKeepsFinalizer(t *testing.T) {
 	}
 }
 
+func TestGroupDeletion_BoundGroupIsKept(t *testing.T) {
+	tests := map[string]*mockClient{
+		"bound":       {isGroupBoundRes: true},
+		"check fails": {isGroupBoundErr: fmt.Errorf("boom")},
+	}
+	for name, mock := range tests {
+		t.Run(name, func(t *testing.T) {
+			mock.getGroupByUIDRes = &authentik.GroupInfo{UID: "uid-1", Owner: "default/g"}
+			r := newGroupReconciler(newScheme(t), newDeletingGroup(authentikv1alpha1.DeletionPolicyDelete), mock)
+
+			if _, err := r.Reconcile(context.Background(), reqFor("g", "default")); err == nil {
+				t.Fatal("expected error")
+			}
+			if mock.deleteGroupCalls != 0 {
+				t.Errorf("expected 0 delete calls, got %d", mock.deleteGroupCalls)
+			}
+			g := getGroup(t, r, "g")
+			if len(g.Finalizers) != 1 {
+				t.Errorf("expected finalizer to remain, got %v", g.Finalizers)
+			}
+			if !mock.isGroupBoundRes {
+				return
+			}
+			cond := meta.FindStatusCondition(g.Status.Conditions, authentikv1alpha1.ConditionTypeReady)
+			if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != authentikv1alpha1.ReasonDeletionFailed {
+				t.Errorf("expected Ready=False with reason DeletionFailed, got %+v", cond)
+			}
+		})
+	}
+}
+
 func assertGroupGone(t *testing.T, r *AuthentikGroupReconciler) {
 	t.Helper()
 	err := r.Get(context.Background(), reqFor("g", "default").NamespacedName, &authentikv1alpha1.AuthentikGroup{})

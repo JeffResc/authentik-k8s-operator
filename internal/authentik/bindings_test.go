@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -101,5 +102,90 @@ func TestSyncGroupBindings_GroupNotFound(t *testing.T) {
 	}
 	if len(bs.created)+len(bs.deleted) != 0 {
 		t.Errorf("expected no changes, got created=%v deleted=%v", bs.created, bs.deleted)
+	}
+}
+
+func TestHasActiveBindings(t *testing.T) {
+	dryRun := binding("b-dry-run", "g-users")
+	dryRun["dry_run"] = true
+	tests := []struct {
+		name     string
+		bindings []map[string]any
+		want     bool
+	}{
+		{"none", []map[string]any{}, false},
+		{"dry run only", []map[string]any{dryRun}, false},
+		{"group", []map[string]any{dryRun, binding("b-users", "g-users")}, true},
+		{"policy", []map[string]any{binding("b-policy", "")}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var query url.Values
+			bs := &bindingsServer{bindings: tt.bindings}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				query = r.URL.Query()
+				bs.ServeHTTP(w, r)
+			}))
+			defer server.Close()
+
+			got, err := newTestClient(t, server).HasActiveBindings(context.Background(), "app-uid")
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("got %v, want %v", got, tt.want)
+			}
+			if query.Get("target") != "app-uid" || query.Get("enabled") != "true" {
+				t.Errorf("unexpected query: %v", query)
+			}
+		})
+	}
+}
+
+func TestIsGroupBound(t *testing.T) {
+	tests := []struct {
+		name, body string
+		want       bool
+	}{
+		{"unused", `[]`, false},
+		{"other object", `[{"app":"authentik_core","model_name":"user","pk":"1","name":"u","action":"cascade_many"}]`, false},
+		{"binding", `[{"app":"authentik_policies","model_name":"policybinding","pk":"1","name":"b","action":"cascade"}]`, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/v3/core/groups/g-1/used_by/" {
+					t.Errorf("unexpected path: %s", r.URL.Path)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, tt.body)
+			}))
+			defer server.Close()
+
+			got, err := newTestClient(t, server).IsGroupBound(context.Background(), "g-1")
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestDetachProvider_SendsNullProvider(t *testing.T) {
+	var method, path, body string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		method, path, body = r.Method, r.URL.Path, strings.TrimSpace(string(b))
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer server.Close()
+
+	if err := newTestClient(t, server).DetachProvider(context.Background(), "web"); err == nil {
+		t.Error("expected the server error")
+	}
+	if method != http.MethodPatch || path != "/api/v3/core/applications/web/" || body != `{"provider":null}` {
+		t.Errorf("unexpected request: %s %s %s", method, path, body)
 	}
 }

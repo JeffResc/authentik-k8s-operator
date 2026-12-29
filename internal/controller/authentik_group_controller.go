@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -232,6 +233,20 @@ func (r *AuthentikGroupReconciler) handleDeletion(ctx context.Context, group *au
 			r.Recorder.Eventf(group, nil, corev1.EventTypeWarning, "NotOwned", "Delete",
 				"Authentik group %s is not owned by this resource and was not deleted", existing.UID)
 		default:
+			bound, err := akClient.IsGroupBound(ctx, existing.UID)
+			if err != nil {
+				return ctrl.Result{}, fmt.Errorf("failed to check if group is bound: %w", err)
+			}
+			if bound {
+				// Deleting the group also deletes its bindings, and Authentik
+				// opens an application without bindings to every user.
+				err := errors.New("the group is still bound in Authentik; remove its bindings, delete the applications that use it, or set deletionPolicy to Retain")
+				if condErr := r.setCondition(ctx, group, metav1.ConditionFalse,
+					authentikv1alpha1.ReasonDeletionFailed, fmt.Sprintf("Failed to delete group: %v", err)); condErr != nil {
+					logger.Error(condErr, "failed to update status condition")
+				}
+				return ctrl.Result{}, fmt.Errorf("failed to delete group: %w", err)
+			}
 			if err := akClient.DeleteGroup(ctx, existing.UID); err != nil {
 				return ctrl.Result{}, fmt.Errorf("failed to delete group from Authentik: %w", err)
 			}

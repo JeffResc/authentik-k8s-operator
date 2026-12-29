@@ -1,11 +1,5 @@
 package template
 
-import (
-	"fmt"
-
-	"gopkg.in/yaml.v3"
-)
-
 // SAMLSecretData contains the data available for SAML secret templates
 type SAMLSecretData struct {
 	// Metadata is the IdP SAML metadata XML
@@ -30,15 +24,5 @@ func RenderSAMLSecretData(templateStr string, data SAMLSecretData) (map[string][
 		return nil, err
 	}
 
-	var parsed map[string]string
-	if err := yaml.Unmarshal(out, &parsed); err != nil {
-		return nil, fmt.Errorf("failed to parse rendered template as YAML: %w", err)
-	}
-
-	result := make(map[string][]byte, len(parsed))
-	for k, v := range parsed {
-		result[k] = []byte(v)
-	}
-
-	return result, nil
+	return decodeSecretData(out)
 }

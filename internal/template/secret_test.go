@@ -1,6 +1,7 @@
 package template
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -326,6 +327,119 @@ g: {{if .Slug}}{{with .Name}}{{.}}{{else}}none{{end}}{{end}}`
 	for k, v := range want {
 		if string(result[k]) != v {
 			t.Errorf("key %q: expected %q, got %q", k, v, string(result[k]))
+		}
+	}
+}
+
+func assertErrorContains(t *testing.T, err error, want string) {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("expected an error that contains %q, got: %v", want, err)
+	}
+}
+
+func TestRenderSecretData_TotalValueLimit(t *testing.T) {
+	// Every value is smaller than the limit, but all values together are not.
+	cases := map[string]string{
+		"one list":              `{{$a := printf "%0600000d" 0}}{{$b := printf "%0600000d" 0}}k: v`,
+		"nested template calls": `{{define "a"}}{{$x := printf "%0600000d" 0}}{{end}}{{define "b"}}{{$x := printf "%0600000d" 0}}{{template "a"}}{{end}}{{template "b"}}k: v`,
+	}
+	for name, tmpl := range cases {
+		t.Run(name, func(t *testing.T) {
+			assertErrorContains(t, renderWithin(t, 5*time.Second, tmpl), "total size of template values exceeds")
+		})
+	}
+}
+
+func TestLimitedFuncs_CheckDeadline(t *testing.T) {
+	b := &budget{deadline: time.Now().Add(-time.Second)}
+	funcs := limitedFuncs(b)
+	for _, name := range []string{"print", "println", "html", "js", "urlquery"} {
+		_, err := funcs[name].(func(...any) (string, error))("x")
+		if !errors.Is(err, errDeadline) {
+			t.Errorf("%s: expected deadline error, got %v", name, err)
+		}
+	}
+	if _, err := funcs["printf"].(func(string, ...any) (string, error))("%s", "x"); !errors.Is(err, errDeadline) {
+		t.Errorf("printf: expected deadline error, got %v", err)
+	}
+}
+
+func TestTemplateSizeLimit(t *testing.T) {
+	atLimit := "k: " + strings.Repeat("x", maxTemplateBytes-3)
+	if err := ValidateTemplate(atLimit); err != nil {
+		t.Errorf("template at the limit: unexpected error: %v", err)
+	}
+	if _, err := RenderSecretData(atLimit, SecretData{}); err != nil {
+		t.Errorf("template at the limit: unexpected error: %v", err)
+	}
+
+	tooLong := atLimit + "x"
+	assertErrorContains(t, ValidateTemplate(tooLong), "template exceeds")
+	_, err := RenderSecretData(tooLong, SecretData{})
+	assertErrorContains(t, err, "template exceeds")
+	_, err = RenderSAMLSecretData(tooLong, SAMLSecretData{})
+	assertErrorContains(t, err, "template exceeds")
+}
+
+func TestTemplateMustNotCallItself(t *testing.T) {
+	cases := map[string]struct {
+		tmpl     string
+		rejected bool
+	}{
+		"direct":           {`{{define "a"}}{{template "a"}}{{end}}k: v`, true},
+		"through another":  {`{{define "a"}}{{if .}}{{template "b"}}{{end}}{{end}}{{define "b"}}{{template "a"}}{{end}}k: v`, true},
+		"main template":    {`k: v{{if .Slug}}{{template "secret" .}}{{end}}`, true},
+		"two calls to one": {`{{define "a"}}v{{end}}{{define "b"}}{{template "a"}}{{end}}k: {{template "a"}}{{template "b"}}`, false},
+	}
+	for name, tt := range cases {
+		t.Run(name, func(t *testing.T) {
+			if err := ValidateTemplate(tt.tmpl); errors.Is(err, errRecursion) != tt.rejected {
+				t.Errorf("ValidateTemplate: rejected = %v, want %v (err %v)", !tt.rejected, tt.rejected, err)
+			}
+			if _, err := RenderSecretData(tt.tmpl, SecretData{}); errors.Is(err, errRecursion) != tt.rejected {
+				t.Errorf("RenderSecretData: rejected = %v, want %v (err %v)", !tt.rejected, tt.rejected, err)
+			}
+		})
+	}
+}
+
+func TestRenderedYAMLLimits(t *testing.T) {
+	cases := map[string]struct{ tmpl, want string }{
+		"decoded size": {`a: &v {{range 600}}` + strings.Repeat("x", 1024) + `{{end}}
+b: *v`, "total size of secret values exceeds"},
+		"keys":            {`{{range $i := 1025}}k{{$i}}: v` + "\n{{end}}", "exceeds 1024 keys"},
+		"separators":      {`k: [{{range 40000}}a,{{end}}]`, "separators"},
+		"block sequences": {`k:` + "\n" + `{{range 40000}}- {{end}}`, "separators"},
+		"not a string":    {"a: &v [x]\nb: *v", "must be strings"},
+	}
+	for name, tt := range cases {
+		t.Run(name, func(t *testing.T) {
+			assertErrorContains(t, renderWithin(t, 5*time.Second, tt.tmpl), tt.want)
+			_, err := RenderSAMLSecretData(tt.tmpl, SAMLSecretData{})
+			assertErrorContains(t, err, tt.want)
+		})
+	}
+}
+
+func TestRenderedYAML_StillAccepted(t *testing.T) {
+	tmpl := "a: &v one\nb: *v\nc:\nd: 5\ne: true\nf: |\n  x: [1, 2]\n  - y\n\"g\": 'z'\n"
+	result, err := RenderSecretData(tmpl, SecretData{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := map[string]string{"a": "one", "b": "one", "c": "", "d": "5", "e": "true", "f": "x: [1, 2]\n- y\n", "g": "z"}
+	if len(result) != len(want) {
+		t.Errorf("expected %d keys, got %d", len(want), len(result))
+	}
+	for k, v := range want {
+		if string(result[k]) != v {
+			t.Errorf("key %q: expected %q, got %q", k, v, string(result[k]))
+		}
+	}
+	for _, empty := range []string{"\n", "# comment\n", "null\n"} {
+		if result, err := RenderSecretData(empty, SecretData{}); err != nil || len(result) != 0 {
+			t.Errorf("%q: expected no keys and no error, got %v, %v", empty, result, err)
 		}
 	}
 }

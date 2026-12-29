@@ -6,12 +6,26 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/hashicorp/go-retryablehttp"
 	api "goauthentik.io/api/v3"
 )
+
+// httpErrorStatus matches SDK errors that start with an HTTP error status, for example "404 Not Found".
+var httpErrorStatus = regexp.MustCompile(`^[45]\d\d\b`)
+
+// withBody adds the response body to an API error only if the server reported an
+// error. The body of any other response can contain credentials, and this error
+// goes to the status of a custom resource, where its author can read it.
+func withBody(operation, message, body string) error {
+	if !httpErrorStatus.MatchString(message) {
+		return fmt.Errorf("%s: %s (response body not shown)", operation, message)
+	}
+	return fmt.Errorf("%s: %s - %s", operation, message, body)
+}
 
 // extractAPIError extracts detailed error information from Authentik API errors
 func extractAPIError(err error, operation string) error {
@@ -21,7 +35,7 @@ func extractAPIError(err error, operation string) error {
 		// Try body first
 		body := string(apiErrPtr.Body())
 		if body != "" {
-			return fmt.Errorf("%s: %s - %s", operation, apiErrPtr.Error(), body)
+			return withBody(operation, apiErrPtr.Error(), body)
 		}
 		// Try model (SDK decodes ValidationError for 400s)
 		if model := apiErrPtr.Model(); model != nil {
@@ -39,7 +53,7 @@ func extractAPIError(err error, operation string) error {
 	if errors.As(err, &be) {
 		body := string(be.Body())
 		if body != "" {
-			return fmt.Errorf("%s: %s - %s", operation, be.Error(), body)
+			return withBody(operation, be.Error(), body)
 		}
 	}
 
@@ -65,12 +79,15 @@ type Client interface {
 	GetApplicationBySlug(ctx context.Context, slug string) (*ApplicationInfo, error)
 	CreateApplication(ctx context.Context, slug, name string, providerID int32, opts *ApplicationOptions) (*ApplicationInfo, error)
 	UpdateApplication(ctx context.Context, currentSlug, slug, name string, providerID int32, opts *ApplicationOptions) (*ApplicationInfo, error)
+	DetachProvider(ctx context.Context, slug string) error
 	DeleteApplication(ctx context.Context, slug string) error
 	SyncGroupBindings(ctx context.Context, appUID string, groupNames []string) error
+	HasActiveBindings(ctx context.Context, appUID string) (bool, error)
 	GetGroupByUID(ctx context.Context, uid string) (*GroupInfo, error)
 	GetGroupByName(ctx context.Context, name string) (*GroupInfo, error)
 	CreateGroup(ctx context.Context, opts *GroupOptions) (*GroupInfo, error)
 	UpdateGroup(ctx context.Context, uid string, opts *GroupOptions) (*GroupInfo, error)
+	IsGroupBound(ctx context.Context, uid string) (bool, error)
 	DeleteGroup(ctx context.Context, uid string) error
 }
 
@@ -90,6 +107,20 @@ const requestTimeout = 30 * time.Second
 // server requests a longer one with a Retry-After header.
 func cappedBackoff(minDelay, maxDelay time.Duration, attempt int, resp *http.Response) time.Duration {
 	return min(retryablehttp.DefaultBackoff(minDelay, maxDelay, attempt, resp), maxDelay)
+}
+
+// checkRedirect follows a redirect only if it upgrades the same request to HTTPS.
+// Any other redirect would send the API token to an endpoint that the operator
+// did not request. The client then returns the redirect response as an error.
+func checkRedirect(req *http.Request, via []*http.Request) error {
+	original := via[0].URL
+	if req.URL.Scheme != "https" || req.URL.Hostname() != original.Hostname() || req.URL.RequestURI() != original.RequestURI() {
+		return http.ErrUseLastResponse
+	}
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	return nil
 }
 
 // NewClient creates a new Authentik API client with automatic retry on transient errors.
@@ -115,12 +146,15 @@ func NewClient(baseURL, token string) (*APIClient, error) {
 	retryClient.Logger = slog.Default()
 	retryClient.Backoff = cappedBackoff
 	retryClient.HTTPClient.Timeout = requestTimeout
+	retryClient.HTTPClient.CheckRedirect = checkRedirect
 	retryClient.HTTPClient.Transport = &validatingTransport{
 		next: &instrumentedTransport{
 			next: newRateLimitedTransport(http.DefaultTransport, 10, 20),
 		},
 	}
 	cfg.HTTPClient = retryClient.StandardClient()
+	// The outer client also follows redirects that the inner client returns.
+	cfg.HTTPClient.CheckRedirect = checkRedirect
 
 	client := api.NewAPIClient(cfg)
 
@@ -163,6 +197,26 @@ func (c *APIClient) HealthCheck(ctx context.Context) error {
 		return fmt.Errorf("health check returned status %d", resp.StatusCode)
 	}
 	return nil
+}
+
+// flowSlugPattern matches a valid Authentik slug.
+var flowSlugPattern = regexp.MustCompile(`^[-a-zA-Z0-9_]+$`)
+
+// getFlowPK returns the primary key of the flow with this slug. kind names the
+// flow in errors. The slug comes from a custom resource and becomes a path
+// segment of a request with the API token, so any other value is rejected first.
+func (c *APIClient) getFlowPK(ctx context.Context, kind, slug string) (string, error) {
+	if !flowSlugPattern.MatchString(slug) {
+		return "", fmt.Errorf("%s flow %q is not a valid slug: use only letters, digits, hyphens and underscores", kind, slug)
+	}
+	flow, resp, err := c.api.FlowsAPI.FlowsInstancesRetrieve(ctx, slug).Execute()
+	if err != nil {
+		if resp != nil && resp.StatusCode == http.StatusNotFound {
+			return "", fmt.Errorf("%s flow %q not found", kind, slug)
+		}
+		return "", extractAPIError(err, fmt.Sprintf("failed to get %s flow", kind))
+	}
+	return flow.Pk, nil
 }
 
 // GetCertificateByName looks up a certificate/keypair by name and returns its UUID

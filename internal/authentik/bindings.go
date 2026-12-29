@@ -3,6 +3,7 @@ package authentik
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	api "goauthentik.io/api/v3"
 )
@@ -58,6 +59,16 @@ func (c *APIClient) SyncGroupBindings(ctx context.Context, appUID string, groupN
 	}
 
 	return nil
+}
+
+// HasActiveBindings reports whether at least one binding restricts access to an
+// application. Authentik ignores a binding that is disabled or in dry-run mode.
+func (c *APIClient) HasActiveBindings(ctx context.Context, appUID string) (bool, error) {
+	bindings, _, err := c.api.PoliciesAPI.PoliciesBindingsList(ctx).Target(appUID).Enabled(true).PageSize(bindingsPageSize).Execute()
+	if err != nil {
+		return false, extractAPIError(err, "failed to list policy bindings")
+	}
+	return slices.ContainsFunc(bindings.GetResults(), func(b api.PolicyBinding) bool { return !b.GetDryRun() }), nil
 }
 
 // getGroupPKByName returns the primary key of the group with exactly this name.
