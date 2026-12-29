@@ -1,5 +1,43 @@
 # Changelog
 
+## [0.2.11](https://github.com/JeffResc/authentik-k8s-operator/compare/v0.2.10...v0.2.11) (2026-12-29)
+
+
+### Bug Fixes
+
+* **chart:** set the default image repository to the published image ([96f8568](https://github.com/JeffResc/authentik-k8s-operator/commit/96f8568814a9326c3267a4e785503a9f79589a83))
+* **chart:** set the default image repository to the published image ([c6be0ff](https://github.com/JeffResc/authentik-k8s-operator/commit/c6be0ffd7863cc351e66a6c60bbd6a6c69795335))
+* **controller:** delete duplicate Authentik objects that concurrent operators create ([eacd6a2](https://github.com/JeffResc/authentik-k8s-operator/commit/eacd6a2b368a3b46747d2a16b3c9b632c53786d3))
+* **controller:** delete duplicate Authentik objects that concurrent operators create ([fd2da63](https://github.com/JeffResc/authentik-k8s-operator/commit/fd2da638279727aa05683da3097e3b484bba17ed))
+* correct 15 failure-handling defects found by a new chaos test suite ([e121d91](https://github.com/JeffResc/authentik-k8s-operator/commit/e121d917299d3b6372c565ff25a12e664fe05650))
+* correct 15 failure-handling defects found by a new chaos test suite ([7b0f809](https://github.com/JeffResc/authentik-k8s-operator/commit/7b0f809da1a9d0c9ddd717680f733fa1b1e050f1))
+* **deps:** bump golang.org/x/net to v0.64.0 for GO-2026-7051 ([e68ac8b](https://github.com/JeffResc/authentik-k8s-operator/commit/e68ac8bb2ff59816dcaccd8f7232a4efd8506791))
+* **deps:** update module goauthentik.io/api/v3 to v3.2026110.1 ([bb89aa6](https://github.com/JeffResc/authentik-k8s-operator/commit/bb89aa6f2f702cd563ce7fdca347eef21e0402c7))
+* **deps:** update module goauthentik.io/api/v3 to v3.2026110.1 ([eb9e03a](https://github.com/JeffResc/authentik-k8s-operator/commit/eb9e03af647a671f43e886e1a00e8172701164ca))
+* validate flow slugs, keep groups that are still bound, and limit secret template memory ([070e516](https://github.com/JeffResc/authentik-k8s-operator/commit/070e5165df80d0857397fa158f14d9ae245e5436))
+* validate flow slugs, keep groups that are still bound, and limit secret template memory ([72935d4](https://github.com/JeffResc/authentik-k8s-operator/commit/72935d494046fd079bb583557ed8282e002e236b))
+
+
+### Miscellaneous
+
+* **deps:** update actions/setup-go digest to d8cbb80 ([50de3dc](https://github.com/JeffResc/authentik-k8s-operator/commit/50de3dcac62a4f9ac35aa1932abb31158c62ecc1))
+* **deps:** update actions/setup-go digest to d8cbb80 ([8ad14d9](https://github.com/JeffResc/authentik-k8s-operator/commit/8ad14d9f42dbfc68bcaa31880cdfc7ac3bf90e96))
+* **deps:** update codecov/codecov-action digest to 84b9289 ([#316](https://github.com/JeffResc/authentik-k8s-operator/issues/316)) ([6d73c8a](https://github.com/JeffResc/authentik-k8s-operator/commit/6d73c8aa9f11698d1c4aaa6fdf3b5936259ba23b))
+* **deps:** update dependency helm to v4.3.3 ([fd56549](https://github.com/JeffResc/authentik-k8s-operator/commit/fd56549f9056803a0246704374b3b072886f8262))
+* **deps:** update dependency helm to v4.3.3 ([33b759c](https://github.com/JeffResc/authentik-k8s-operator/commit/33b759cf7e36e9f1e288648af651902a6252bcb4))
+* **deps:** update gcr.io/distroless/static:nonroot docker digest to 8ce6dd8 ([526c3e3](https://github.com/JeffResc/authentik-k8s-operator/commit/526c3e35ab4646fa3cb5d5dbfe7010813d379783))
+* **deps:** update gcr.io/distroless/static:nonroot docker digest to 8ce6dd8 ([2ec1dfd](https://github.com/JeffResc/authentik-k8s-operator/commit/2ec1dfdd7c48e6c8189b3d8861bc70b3fc7f3833))
+* **deps:** update go-toolchain ([fd7e576](https://github.com/JeffResc/authentik-k8s-operator/commit/fd7e576fe4c2b0a3b7faa7a680e50854d573a023))
+* **deps:** update go-toolchain ([4d8cb94](https://github.com/JeffResc/authentik-k8s-operator/commit/4d8cb942f82a3832ccdc3ff45bf2832ce882299f))
+* **deps:** update golangci/golangci-lint-action action to v10 ([3cccdbc](https://github.com/JeffResc/authentik-k8s-operator/commit/3cccdbccedcfd1cd6c63804aaad54a304377855d))
+* **deps:** update golangci/golangci-lint-action action to v10 ([c9429d5](https://github.com/JeffResc/authentik-k8s-operator/commit/c9429d5a43d9e57efcda514ea703096bdc5cfa3b))
+* **deps:** update googleapis/release-please-action digest to 27f1e90 ([9494644](https://github.com/JeffResc/authentik-k8s-operator/commit/949464468f5e2de18587b3e28e42c57c652b7877))
+* **deps:** update googleapis/release-please-action digest to 27f1e90 ([91ec7b9](https://github.com/JeffResc/authentik-k8s-operator/commit/91ec7b93d2503843f6cddf41f08eaf8be1c1ad19))
+* **renovate:** automerge non-major updates once CI passes ([2932f5f](https://github.com/JeffResc/authentik-k8s-operator/commit/2932f5f3450fd53893c097e3a9c7b4519bcc1575))
+* **renovate:** automerge non-major updates once CI passes ([9ce8c33](https://github.com/JeffResc/authentik-k8s-operator/commit/9ce8c33780b94824e3c7dcb31b14fa3f06d94d67))
+* **renovate:** copy automerge rules into this repo's config ([b812dfb](https://github.com/JeffResc/authentik-k8s-operator/commit/b812dfb87c38730e1bb3d9d02fc4d47c82a86a2a))
+* **renovate:** copy automerge rules into this repo's config ([3df72e1](https://github.com/JeffResc/authentik-k8s-operator/commit/3df72e11cefa304b426f37bc7363622474ada5fd))
+
 ## [0.2.10](https://github.com/JeffResc/authentik-k8s-operator/compare/v0.2.9...v0.2.10) (2026-11-14)
 
 
