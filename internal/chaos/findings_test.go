@@ -2,6 +2,7 @@ package chaos
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -97,6 +98,40 @@ func TestCrashDuringCreateThenDelete_LeavesNoOrphans(t *testing.T) {
 			}))
 		})
 	}
+}
+
+// If two operators create the same object and one crashes before it can remove
+// its duplicate, the deletion of the resource must remove the duplicate.
+func TestDeleteWithLeftoverDuplicates_LeavesNoOrphans(t *testing.T) {
+	requireNone(t, simulate(t, func(e *env) []string {
+		op := e.startOperator()
+		defer op.stop()
+		web, legacy := newOAuth2App("web"), newSAMLApp("legacy")
+		e.create(web, legacy)
+		time.Sleep(settleTime)
+
+		c, err := authentik.NewClient(authentikURL, "token")
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		ctx := context.Background()
+		_, err1 := c.CreateOAuth2Provider(ctx, "creating_uid-web", &authentik.OAuth2ProviderOptions{
+			AuthorizationFlow: "authorize", InvalidationFlow: "invalidate",
+			RedirectURIs: web.Spec.Provider.RedirectURIs, Scopes: []string{"openid"},
+		})
+		_, err2 := c.CreateSAMLProvider(ctx, "creating_uid-legacy", &authentik.SAMLProviderOptions{
+			AuthorizationFlow: "authorize", InvalidationFlow: "invalidate", ACSUrl: legacy.Spec.Provider.ACSUrl,
+		})
+		_, err3 := c.CreateApplication(ctx, "creating_uid-web", "web", 0, nil)
+		_, err4 := c.CreateApplication(ctx, "creating_uid-legacy", "legacy", 0, nil)
+		if err := errors.Join(err1, err2, err3, err4); err != nil {
+			e.t.Fatal(err)
+		}
+
+		e.delete(newOAuth2App("web"), newSAMLApp("legacy"))
+		time.Sleep(settleTime)
+		return e.divergence()
+	}))
 }
 
 // Some ingress controllers answer 404 while a backend is down. That is not

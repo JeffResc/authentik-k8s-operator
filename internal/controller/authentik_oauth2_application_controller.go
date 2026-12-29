@@ -224,15 +224,16 @@ func (r *AuthentikOAuth2ApplicationReconciler) handleDeletion(ctx context.Contex
 		return ctrl.Result{}, err
 	}
 
-	// If the provider ID was not recorded, look for an incomplete provider
-	if app.Status.ProviderID == 0 {
-		incomplete, err := akClient.GetOAuth2ProviderByName(ctx, temporaryName(app))
-		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("failed to check for incomplete provider: %w", err)
+	// Delete an incomplete provider that a crash left behind
+	incomplete, err := akClient.GetOAuth2ProviderByName(ctx, temporaryName(app))
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("failed to check for incomplete provider: %w", err)
+	}
+	if incomplete != nil {
+		if err := akClient.DeleteOAuth2Provider(ctx, incomplete.ID); err != nil {
+			return ctrl.Result{}, fmt.Errorf("failed to delete incomplete provider from Authentik: %w", err)
 		}
-		if incomplete != nil {
-			app.Status.ProviderID = incomplete.ID
-		}
+		logger.Info("deleted incomplete provider from Authentik", "providerID", incomplete.ID)
 	}
 
 	// Delete the provider from Authentik
@@ -332,6 +333,10 @@ func (r *AuthentikOAuth2ApplicationReconciler) reconcileProvider(ctx context.Con
 	// Record ownership before the provider gets its final name
 	app.Status.ProviderID = providerInfo.ID
 	if err := r.Status().Update(ctx, app); err != nil {
+		latest := &authentikv1alpha1.AuthentikOAuth2Application{}
+		err = discardDuplicate(ctx, r.Client, app, latest, err,
+			func() bool { return latest.Status.ProviderID != 0 && latest.Status.ProviderID != providerInfo.ID },
+			func() error { return akClient.DeleteOAuth2Provider(ctx, providerInfo.ID) })
 		return nil, fmt.Errorf("failed to record provider ID in status: %w", err)
 	}
 	return akClient.UpdateOAuth2Provider(ctx, providerInfo.ID, providerName, opts)
@@ -351,7 +356,13 @@ func (r *AuthentikOAuth2ApplicationReconciler) reconcileOAuth2Application(ctx co
 
 	return ensureApplication(ctx, akClient, app, app.GetSlug(), app.Spec.Name, providerID, app.Status.ApplicationUID, opts, func(uid string) error {
 		app.Status.ApplicationUID = uid
-		return r.Status().Update(ctx, app)
+		if err := r.Status().Update(ctx, app); err != nil {
+			latest := &authentikv1alpha1.AuthentikOAuth2Application{}
+			return discardDuplicate(ctx, r.Client, app, latest, err,
+				func() bool { return latest.Status.ApplicationUID != "" && latest.Status.ApplicationUID != uid },
+				func() error { return akClient.DeleteApplication(ctx, temporaryName(app)) })
+		}
+		return nil
 	})
 }
 

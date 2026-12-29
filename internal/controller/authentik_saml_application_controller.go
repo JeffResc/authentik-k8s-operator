@@ -149,7 +149,13 @@ func (r *AuthentikSAMLApplicationReconciler) Reconcile(ctx context.Context, req 
 
 	appInfo, err := ensureApplication(ctx, akClient, app, app.GetSlug(), app.Spec.Name, providerInfo.ID, app.Status.ApplicationUID, appOpts, func(uid string) error {
 		app.Status.ApplicationUID = uid
-		return r.Status().Update(ctx, app)
+		if err := r.Status().Update(ctx, app); err != nil {
+			latest := &authentikv1alpha1.AuthentikSAMLApplication{}
+			return discardDuplicate(ctx, r.Client, app, latest, err,
+				func() bool { return latest.Status.ApplicationUID != "" && latest.Status.ApplicationUID != uid },
+				func() error { return akClient.DeleteApplication(ctx, temporaryName(app)) })
+		}
+		return nil
 	})
 	if err != nil {
 		logger.Error(err, "failed to reconcile application")
@@ -209,15 +215,16 @@ func (r *AuthentikSAMLApplicationReconciler) handleDeletion(ctx context.Context,
 		return ctrl.Result{}, err
 	}
 
-	// If the provider ID was not recorded, look for an incomplete provider
-	if app.Status.ProviderID == 0 {
-		incomplete, err := akClient.GetSAMLProviderByName(ctx, temporaryName(app))
-		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("failed to check for incomplete SAML provider: %w", err)
+	// Delete an incomplete provider that a crash left behind
+	incomplete, err := akClient.GetSAMLProviderByName(ctx, temporaryName(app))
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("failed to check for incomplete SAML provider: %w", err)
+	}
+	if incomplete != nil {
+		if err := akClient.DeleteSAMLProvider(ctx, incomplete.ID); err != nil {
+			return ctrl.Result{}, fmt.Errorf("failed to delete incomplete SAML provider from Authentik: %w", err)
 		}
-		if incomplete != nil {
-			app.Status.ProviderID = incomplete.ID
-		}
+		logger.Info("deleted incomplete SAML provider from Authentik", "providerID", incomplete.ID)
 	}
 
 	if app.Status.ProviderID != 0 {
@@ -298,6 +305,10 @@ func (r *AuthentikSAMLApplicationReconciler) reconcileProvider(ctx context.Conte
 	// Record ownership before the provider gets its final name
 	app.Status.ProviderID = providerInfo.ID
 	if err := r.Status().Update(ctx, app); err != nil {
+		latest := &authentikv1alpha1.AuthentikSAMLApplication{}
+		err = discardDuplicate(ctx, r.Client, app, latest, err,
+			func() bool { return latest.Status.ProviderID != 0 && latest.Status.ProviderID != providerInfo.ID },
+			func() error { return akClient.DeleteSAMLProvider(ctx, providerInfo.ID) })
 		return nil, fmt.Errorf("failed to record SAML provider ID in status: %w", err)
 	}
 	return akClient.UpdateSAMLProvider(ctx, providerInfo.ID, providerName, opts)
