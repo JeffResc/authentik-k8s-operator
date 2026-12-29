@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -16,6 +17,9 @@ import (
 
 	authentikv1alpha1 "github.com/JeffResc/authentik-k8s-operator/api/v1alpha1"
 )
+
+// sendTimeout limits how long a request waits for room in one event channel.
+const sendTimeout = 500 * time.Millisecond
 
 // Receiver handles incoming Authentik event webhook POSTs and triggers
 // reconciliation by sending events to the provided channel.
@@ -110,11 +114,13 @@ func (r *Receiver) enqueueOAuth2Apps(ctx context.Context) {
 		return
 	}
 
+	events := make([]event.GenericEvent, len(list.Items))
 	for i := range list.Items {
-		r.trySend(r.channels.OAuth2, event.GenericEvent{Object: &list.Items[i]})
+		events[i].Object = &list.Items[i]
 	}
+	sent := send(ctx, r.channels.OAuth2, events)
 
-	logger.Info("enqueued AuthentikOAuth2Applications for reconciliation", "count", len(list.Items))
+	logger.Info("enqueued AuthentikOAuth2Applications for reconciliation", "count", sent, "total", len(list.Items))
 }
 
 func (r *Receiver) enqueueSAMLApps(ctx context.Context) {
@@ -126,11 +132,13 @@ func (r *Receiver) enqueueSAMLApps(ctx context.Context) {
 		return
 	}
 
+	events := make([]event.GenericEvent, len(list.Items))
 	for i := range list.Items {
-		r.trySend(r.channels.SAML, event.GenericEvent{Object: &list.Items[i]})
+		events[i].Object = &list.Items[i]
 	}
+	sent := send(ctx, r.channels.SAML, events)
 
-	logger.Info("enqueued AuthentikSAMLApplications for reconciliation", "count", len(list.Items))
+	logger.Info("enqueued AuthentikSAMLApplications for reconciliation", "count", sent, "total", len(list.Items))
 }
 
 func (r *Receiver) enqueueGroups(ctx context.Context) {
@@ -142,17 +150,27 @@ func (r *Receiver) enqueueGroups(ctx context.Context) {
 		return
 	}
 
+	events := make([]event.GenericEvent, len(list.Items))
 	for i := range list.Items {
-		r.trySend(r.channels.Group, event.GenericEvent{Object: &list.Items[i]})
+		events[i].Object = &list.Items[i]
 	}
+	sent := send(ctx, r.channels.Group, events)
 
-	logger.Info("enqueued AuthentikGroups for reconciliation", "count", len(list.Items))
+	logger.Info("enqueued AuthentikGroups for reconciliation", "count", sent, "total", len(list.Items))
 }
 
-func (r *Receiver) trySend(ch chan<- event.GenericEvent, evt event.GenericEvent) {
-	select {
-	case ch <- evt:
-	default:
-		// Channel full — reconciliation already pending
+// send sends the events to ch and returns how many it sent. The controller
+// empties the channel quickly, so send waits for room, but not longer than
+// sendTimeout in total: a stopped controller must not block the request.
+func send(ctx context.Context, ch chan<- event.GenericEvent, events []event.GenericEvent) int {
+	timeout := time.After(sendTimeout)
+	for i, evt := range events {
+		select {
+		case ch <- evt:
+		case <-timeout:
+			log.FromContext(ctx).Info("event channel is full, the next periodic reconcile covers the remaining resources", "dropped", len(events)-i)
+			return i
+		}
 	}
+	return len(events)
 }

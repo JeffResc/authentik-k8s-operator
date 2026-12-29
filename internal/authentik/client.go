@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/hashicorp/go-retryablehttp"
 	api "goauthentik.io/api/v3"
@@ -63,7 +64,7 @@ type Client interface {
 	GetSAMLProviderMetadata(ctx context.Context, providerID int32) (string, error)
 	GetApplicationBySlug(ctx context.Context, slug string) (*ApplicationInfo, error)
 	CreateApplication(ctx context.Context, slug, name string, providerID int32, opts *ApplicationOptions) (*ApplicationInfo, error)
-	UpdateApplication(ctx context.Context, slug, name string, providerID int32, opts *ApplicationOptions) (*ApplicationInfo, error)
+	UpdateApplication(ctx context.Context, currentSlug, slug, name string, providerID int32, opts *ApplicationOptions) (*ApplicationInfo, error)
 	DeleteApplication(ctx context.Context, slug string) error
 	SyncGroupBindings(ctx context.Context, appUID string, groupNames []string) error
 	GetGroupByUID(ctx context.Context, uid string) (*GroupInfo, error)
@@ -82,7 +83,17 @@ type APIClient struct {
 	baseURL string
 }
 
+// requestTimeout limits one HTTP attempt, so a hung Authentik cannot block a worker forever.
+const requestTimeout = 30 * time.Second
+
+// cappedBackoff limits the delay between attempts to maxDelay, also when the
+// server requests a longer one with a Retry-After header.
+func cappedBackoff(minDelay, maxDelay time.Duration, attempt int, resp *http.Response) time.Duration {
+	return min(retryablehttp.DefaultBackoff(minDelay, maxDelay, attempt, resp), maxDelay)
+}
+
 // NewClient creates a new Authentik API client with automatic retry on transient errors.
+// The rate limit applies to one client, so share the client between reconciles.
 func NewClient(baseURL, token string) (*APIClient, error) {
 	// Ensure URL doesn't have trailing slash
 	baseURL = strings.TrimSuffix(baseURL, "/")
@@ -102,8 +113,12 @@ func NewClient(baseURL, token string) (*APIClient, error) {
 	retryClient := retryablehttp.NewClient()
 	retryClient.RetryMax = 3
 	retryClient.Logger = slog.Default()
-	retryClient.HTTPClient.Transport = &instrumentedTransport{
-		next: newRateLimitedTransport(http.DefaultTransport, 10, 20),
+	retryClient.Backoff = cappedBackoff
+	retryClient.HTTPClient.Timeout = requestTimeout
+	retryClient.HTTPClient.Transport = &validatingTransport{
+		next: &instrumentedTransport{
+			next: newRateLimitedTransport(http.DefaultTransport, 10, 20),
+		},
 	}
 	cfg.HTTPClient = retryClient.StandardClient()
 

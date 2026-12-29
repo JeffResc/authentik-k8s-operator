@@ -3,7 +3,6 @@ package controller
 import (
 	"context"
 	"fmt"
-	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -13,8 +12,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	ctrlcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -50,16 +49,6 @@ type AuthentikSAMLApplicationReconciler struct {
 	// EventChannel receives external events (e.g. from the Authentik webhook
 	// receiver) that should trigger reconciliation.
 	EventChannel <-chan event.GenericEvent
-
-	errors     *errorTracker
-	errorsOnce sync.Once
-}
-
-// ensureErrorTracker lazily initializes the error tracker.
-func (r *AuthentikSAMLApplicationReconciler) ensureErrorTracker() {
-	r.errorsOnce.Do(func() {
-		r.errors = newErrorTracker()
-	})
 }
 
 // +kubebuilder:rbac:groups=goauthentik.io,resources=authentiksamlapplications,verbs=get;list;watch;create;update;patch;delete
@@ -78,8 +67,6 @@ func (r *AuthentikSAMLApplicationReconciler) Reconcile(ctx context.Context, req 
 		}
 		reconcileTotal.WithLabelValues("AuthentikSAMLApplication", res).Inc()
 	}()
-	r.ensureErrorTracker()
-	key := req.NamespacedName.String() //nolint:staticcheck // QF1008 suggestion doesn't apply to ctrl.Request
 
 	app := &authentikv1alpha1.AuthentikSAMLApplication{}
 	if err := r.Get(ctx, req.NamespacedName, app); err != nil {
@@ -98,7 +85,7 @@ func (r *AuthentikSAMLApplicationReconciler) Reconcile(ctx context.Context, req 
 			authentikv1alpha1.ReasonAuthentikError, fmt.Sprintf("Failed to create Authentik client: %v", err)); condErr != nil {
 			logger.Error(condErr, "failed to update status condition")
 		}
-		return ctrl.Result{RequeueAfter: r.errors.recordError(key, r.RequeueDelay)}, fmt.Errorf("failed to create Authentik client: %w", err)
+		return ctrl.Result{}, fmt.Errorf("failed to create Authentik client: %w", err)
 	}
 
 	if !app.DeletionTimestamp.IsZero() {
@@ -146,27 +133,7 @@ func (r *AuthentikSAMLApplicationReconciler) Reconcile(ctx context.Context, req 
 			authentikv1alpha1.ReasonAuthentikError, fmt.Sprintf("Failed to reconcile SAML provider: %v", err)); condErr != nil {
 			logger.Error(condErr, "failed to update status condition")
 		}
-		return ctrl.Result{RequeueAfter: r.errors.recordError(key, r.RequeueDelay)}, fmt.Errorf("failed to reconcile SAML provider: %w", err)
-	}
-
-	// Record the provider ID now. The ID is the ownership record for later
-	// reconciles and for deletion.
-	if app.Status.ProviderID != providerInfo.ID {
-		app.Status.ProviderID = providerInfo.ID
-		if err := r.Status().Update(ctx, app); err != nil {
-			return ctrl.Result{}, fmt.Errorf("failed to record SAML provider ID: %w", err)
-		}
-	}
-
-	// Refuse to change an application that this CR did not create.
-	if err := verifySAMLApplicationOwnership(ctx, akClient, app); err != nil {
-		logger.Error(err, "application ownership check failed")
-		r.Recorder.Eventf(app, nil, corev1.EventTypeWarning, "ApplicationError", "Reconcile", "Failed to reconcile application: %v", err)
-		if condErr := r.setCondition(ctx, app, metav1.ConditionFalse,
-			authentikv1alpha1.ReasonAuthentikError, fmt.Sprintf("Failed to reconcile application: %v", err)); condErr != nil {
-			logger.Error(condErr, "failed to update status condition")
-		}
-		return ctrl.Result{RequeueAfter: r.errors.recordError(key, r.RequeueDelay)}, fmt.Errorf("failed to reconcile application: %w", err)
+		return ctrl.Result{}, fmt.Errorf("failed to reconcile SAML provider: %w", err)
 	}
 
 	// Reconcile the application
@@ -180,7 +147,10 @@ func (r *AuthentikSAMLApplicationReconciler) Reconcile(ctx context.Context, req 
 		GroupBindings:    app.Spec.GroupBindings,
 	}
 
-	appInfo, err := reconcileApplication(ctx, akClient, app.GetSlug(), app.Spec.Name, providerInfo.ID, appOpts)
+	appInfo, err := ensureApplication(ctx, akClient, app, app.GetSlug(), app.Spec.Name, providerInfo.ID, app.Status.ApplicationUID, appOpts, func(uid string) error {
+		app.Status.ApplicationUID = uid
+		return r.Status().Update(ctx, app)
+	})
 	if err != nil {
 		logger.Error(err, "failed to reconcile application")
 		r.Recorder.Eventf(app, nil, corev1.EventTypeWarning, "ApplicationError", "Reconcile", "Failed to reconcile application: %v", err)
@@ -188,16 +158,7 @@ func (r *AuthentikSAMLApplicationReconciler) Reconcile(ctx context.Context, req 
 			authentikv1alpha1.ReasonAuthentikError, fmt.Sprintf("Failed to reconcile application: %v", err)); condErr != nil {
 			logger.Error(condErr, "failed to update status condition")
 		}
-		return ctrl.Result{RequeueAfter: r.errors.recordError(key, r.RequeueDelay)}, fmt.Errorf("failed to reconcile application: %w", err)
-	}
-
-	// Record the application UID now. The UID is the ownership record for
-	// later reconciles and for deletion.
-	if app.Status.ApplicationUID != appInfo.UID {
-		app.Status.ApplicationUID = appInfo.UID
-		if err := r.Status().Update(ctx, app); err != nil {
-			return ctrl.Result{}, fmt.Errorf("failed to record application UID: %w", err)
-		}
+		return ctrl.Result{}, fmt.Errorf("failed to reconcile application: %w", err)
 	}
 
 	// Reconcile the secret with SAML metadata
@@ -208,7 +169,7 @@ func (r *AuthentikSAMLApplicationReconciler) Reconcile(ctx context.Context, req 
 			authentikv1alpha1.ReasonSecretError, fmt.Sprintf("Failed to reconcile secret: %v", err)); condErr != nil {
 			logger.Error(condErr, "failed to update status condition")
 		}
-		return ctrl.Result{RequeueAfter: r.errors.recordError(key, r.RequeueDelay)}, fmt.Errorf("failed to reconcile secret: %w", err)
+		return ctrl.Result{}, fmt.Errorf("failed to reconcile secret: %w", err)
 	}
 
 	generationChanged := app.Status.ObservedGeneration != app.Generation
@@ -227,8 +188,6 @@ func (r *AuthentikSAMLApplicationReconciler) Reconcile(ctx context.Context, req 
 			"SAML application synced to Authentik (provider=%d, secret=%s)", providerInfo.ID, app.GetSecretName())
 	}
 
-	r.errors.recordSuccess(key)
-
 	logger.Info("successfully reconciled AuthentikSAMLApplication",
 		"applicationUID", appInfo.UID,
 		"providerID", providerInfo.ID,
@@ -239,7 +198,6 @@ func (r *AuthentikSAMLApplicationReconciler) Reconcile(ctx context.Context, req 
 
 func (r *AuthentikSAMLApplicationReconciler) handleDeletion(ctx context.Context, app *authentikv1alpha1.AuthentikSAMLApplication, akClient authentik.Client) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
-	key := client.ObjectKeyFromObject(app).String()
 
 	if !controllerutil.ContainsFinalizer(app, SAMLFinalizerName) {
 		return ctrl.Result{}, nil
@@ -247,18 +205,29 @@ func (r *AuthentikSAMLApplicationReconciler) handleDeletion(ctx context.Context,
 
 	logger.Info("handling deletion of AuthentikSAMLApplication")
 
-	if err := deleteOwnedSAMLApplication(ctx, akClient, app); err != nil {
-		return ctrl.Result{RequeueAfter: r.errors.recordError(key, r.RequeueDelay)}, err
+	if err := deleteOwnedApplication(ctx, akClient, app, app.GetSlug(), app.Status.ApplicationUID); err != nil {
+		return ctrl.Result{}, err
+	}
+
+	// If the provider ID was not recorded, look for an incomplete provider
+	if app.Status.ProviderID == 0 {
+		incomplete, err := akClient.GetSAMLProviderByName(ctx, temporaryName(app))
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("failed to check for incomplete SAML provider: %w", err)
+		}
+		if incomplete != nil {
+			app.Status.ProviderID = incomplete.ID
+		}
 	}
 
 	if app.Status.ProviderID != 0 {
 		existingProvider, err := akClient.GetSAMLProviderByID(ctx, app.Status.ProviderID)
 		if err != nil {
-			return ctrl.Result{RequeueAfter: r.errors.recordError(key, r.RequeueDelay)}, fmt.Errorf("failed to check if SAML provider exists: %w", err)
+			return ctrl.Result{}, fmt.Errorf("failed to check if SAML provider exists: %w", err)
 		}
 		if existingProvider != nil {
 			if err := akClient.DeleteSAMLProvider(ctx, app.Status.ProviderID); err != nil {
-				return ctrl.Result{RequeueAfter: r.errors.recordError(key, r.RequeueDelay)}, fmt.Errorf("failed to delete SAML provider from Authentik: %w", err)
+				return ctrl.Result{}, fmt.Errorf("failed to delete SAML provider from Authentik: %w", err)
 			}
 			logger.Info("deleted SAML provider from Authentik", "providerID", app.Status.ProviderID)
 		}
@@ -313,61 +282,29 @@ func (r *AuthentikSAMLApplicationReconciler) reconcileProvider(ctx context.Conte
 		return nil, fmt.Errorf("SAML provider %q (id %d) already exists and is not owned by this resource", providerName, existing.ID)
 	}
 
-	logger.Info("creating new SAML provider", "name", providerName)
-	return akClient.CreateSAMLProvider(ctx, providerName, opts)
-}
-
-// verifySAMLApplicationOwnership returns an error if an application with the
-// CR's slug exists and its UID is not the one recorded in status.ApplicationUID.
-func verifySAMLApplicationOwnership(ctx context.Context, akClient authentik.Client, app *authentikv1alpha1.AuthentikSAMLApplication) error {
-	slug := app.GetSlug()
-	existing, err := akClient.GetApplicationBySlug(ctx, slug)
+	// Create it under a temporary name, or continue with one that was created before
+	providerInfo, err := akClient.GetSAMLProviderByName(ctx, temporaryName(app))
 	if err != nil {
-		return fmt.Errorf("failed to check for existing application: %w", err)
+		return nil, fmt.Errorf("failed to check for incomplete SAML provider: %w", err)
 	}
-	if existing == nil {
-		return nil
-	}
-	if app.Status.ApplicationUID == "" || existing.UID != app.Status.ApplicationUID {
-		return fmt.Errorf("application %q already exists and is not owned by this resource", slug)
-	}
-	return nil
-}
-
-// deleteOwnedSAMLApplication deletes the application with the CR's slug only
-// if its UID is the one recorded in status.ApplicationUID.
-func deleteOwnedSAMLApplication(ctx context.Context, akClient authentik.Client, app *authentikv1alpha1.AuthentikSAMLApplication) error {
-	logger := log.FromContext(ctx)
-	slug := app.GetSlug()
-
-	if app.Status.ApplicationUID == "" {
-		logger.Info("no owned application recorded, skipping application deletion", "slug", slug)
-		return nil
+	if providerInfo == nil {
+		logger.Info("creating new SAML provider", "name", providerName)
+		providerInfo, err = akClient.CreateSAMLProvider(ctx, temporaryName(app), opts)
+		if err != nil {
+			return nil, err
+		}
 	}
 
-	existing, err := akClient.GetApplicationBySlug(ctx, slug)
-	if err != nil {
-		return fmt.Errorf("failed to check if application exists: %w", err)
+	// Record ownership before the provider gets its final name
+	app.Status.ProviderID = providerInfo.ID
+	if err := r.Status().Update(ctx, app); err != nil {
+		return nil, fmt.Errorf("failed to record SAML provider ID in status: %w", err)
 	}
-	if existing == nil {
-		return nil
-	}
-	if existing.UID != app.Status.ApplicationUID {
-		logger.Info("application is not owned by this resource, skipping deletion", "slug", slug)
-		return nil
-	}
-
-	if err := akClient.DeleteApplication(ctx, slug); err != nil {
-		return fmt.Errorf("failed to delete application from Authentik: %w", err)
-	}
-	logger.Info("deleted application from Authentik", "slug", slug)
-	return nil
+	return akClient.UpdateSAMLProvider(ctx, providerInfo.ID, providerName, opts)
 }
 
 func (r *AuthentikSAMLApplicationReconciler) reconcileSecret(ctx context.Context, app *authentikv1alpha1.AuthentikSAMLApplication, akClient authentik.Client, providerInfo *authentik.SAMLProviderInfo) error {
 	secretName := app.GetSecretName()
-
-	deleteStaleSecret(ctx, r.Client, app, app.Namespace, app.Status.SecretName, secretName)
 
 	metadata, err := akClient.GetSAMLProviderMetadata(ctx, providerInfo.ID)
 	if err != nil {
@@ -385,7 +322,12 @@ func (r *AuthentikSAMLApplicationReconciler) reconcileSecret(ctx context.Context
 		return fmt.Errorf("failed to render SAML secret template: %w", err)
 	}
 
-	return reconcileSecretObject(ctx, r.Client, r.Scheme, app, secretName, app.Namespace, secretData, app.Spec.Secret.Labels, app.Spec.Secret.Annotations)
+	if err := reconcileSecretObject(ctx, r.Client, r.Scheme, app, secretName, app.Namespace, secretData, app.Spec.Secret.Labels, app.Spec.Secret.Annotations); err != nil {
+		return err
+	}
+
+	// Delete the old secret last, so that workloads always have credentials
+	return deleteStaleSecret(ctx, r.Client, app, app.Namespace, app.Status.SecretName, secretName)
 }
 
 func (r *AuthentikSAMLApplicationReconciler) setCondition(ctx context.Context, app *authentikv1alpha1.AuthentikSAMLApplication, status metav1.ConditionStatus, reason, message string) error {
@@ -408,9 +350,9 @@ func (r *AuthentikSAMLApplicationReconciler) setCondition(ctx context.Context, a
 // SetupWithManager sets up the controller with the Manager.
 func (r *AuthentikSAMLApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	b := ctrl.NewControllerManagedBy(mgr).
-		For(&authentikv1alpha1.AuthentikSAMLApplication{}).
+		For(&authentikv1alpha1.AuthentikSAMLApplication{}, builder.WithPredicates(ResourcePredicate)).
 		Owns(&corev1.Secret{}).
-		WithOptions(ctrlcontroller.Options{MaxConcurrentReconciles: 2})
+		WithOptions(Options())
 
 	if r.EventChannel != nil {
 		b = b.WatchesRawSource(source.Channel(r.EventChannel, &handler.EnqueueRequestForObject{}))

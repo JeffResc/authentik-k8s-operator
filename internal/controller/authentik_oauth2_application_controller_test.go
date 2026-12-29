@@ -21,8 +21,15 @@ import (
 	"github.com/JeffResc/authentik-k8s-operator/internal/authentik"
 )
 
+func isTemporaryName(name string) bool { return strings.HasPrefix(name, "creating_") }
+
 // mockClient implements authentik.Client for testing.
 type mockClient struct {
+	// Objects that have the temporary name of the resource under test.
+	incompleteProviderRes     *authentik.ProviderInfo
+	incompleteSAMLProviderRes *authentik.SAMLProviderInfo
+	incompleteAppRes          *authentik.ApplicationInfo
+
 	healthCheckErr       error
 	getProviderByNameRes *authentik.ProviderInfo
 	getProviderByNameErr error
@@ -79,7 +86,10 @@ func (m *mockClient) HealthCheck(context.Context) error {
 	return m.healthCheckErr
 }
 
-func (m *mockClient) GetOAuth2ProviderByName(context.Context, string) (*authentik.ProviderInfo, error) {
+func (m *mockClient) GetOAuth2ProviderByName(_ context.Context, name string) (*authentik.ProviderInfo, error) {
+	if isTemporaryName(name) {
+		return m.incompleteProviderRes, nil
+	}
 	return m.getProviderByNameRes, m.getProviderByNameErr
 }
 
@@ -92,6 +102,9 @@ func (m *mockClient) CreateOAuth2Provider(_ context.Context, _ string, _ *authen
 }
 
 func (m *mockClient) UpdateOAuth2Provider(_ context.Context, _ int32, _ string, _ *authentik.OAuth2ProviderOptions) (*authentik.ProviderInfo, error) {
+	if m.updateProviderRes == nil && m.updateProviderErr == nil {
+		return m.createProviderRes, nil // the final step of a create
+	}
 	return m.updateProviderRes, m.updateProviderErr
 }
 
@@ -103,7 +116,10 @@ func (m *mockClient) GetOAuth2ProviderURLs(context.Context, int32) (*authentik.P
 	return m.getProviderURLsRes, m.getProviderURLsErr
 }
 
-func (m *mockClient) GetSAMLProviderByName(context.Context, string) (*authentik.SAMLProviderInfo, error) {
+func (m *mockClient) GetSAMLProviderByName(_ context.Context, name string) (*authentik.SAMLProviderInfo, error) {
+	if isTemporaryName(name) {
+		return m.incompleteSAMLProviderRes, nil
+	}
 	return m.getSAMLProviderByNameRes, m.getSAMLProviderByNameErr
 }
 
@@ -116,6 +132,9 @@ func (m *mockClient) CreateSAMLProvider(_ context.Context, _ string, _ *authenti
 }
 
 func (m *mockClient) UpdateSAMLProvider(_ context.Context, _ int32, _ string, _ *authentik.SAMLProviderOptions) (*authentik.SAMLProviderInfo, error) {
+	if m.updateSAMLProviderRes == nil && m.updateSAMLProviderErr == nil {
+		return m.createSAMLProviderRes, nil // the final step of a create
+	}
 	return m.updateSAMLProviderRes, m.updateSAMLProviderErr
 }
 
@@ -127,7 +146,10 @@ func (m *mockClient) GetSAMLProviderMetadata(context.Context, int32) (string, er
 	return m.getSAMLMetadataRes, m.getSAMLMetadataErr
 }
 
-func (m *mockClient) GetApplicationBySlug(context.Context, string) (*authentik.ApplicationInfo, error) {
+func (m *mockClient) GetApplicationBySlug(_ context.Context, slug string) (*authentik.ApplicationInfo, error) {
+	if isTemporaryName(slug) && m.getAppBySlugErr == nil {
+		return m.incompleteAppRes, nil
+	}
 	return m.getAppBySlugRes, m.getAppBySlugErr
 }
 
@@ -135,7 +157,10 @@ func (m *mockClient) CreateApplication(_ context.Context, _ string, _ string, _ 
 	return m.createAppRes, m.createAppErr
 }
 
-func (m *mockClient) UpdateApplication(_ context.Context, _ string, _ string, _ int32, _ *authentik.ApplicationOptions) (*authentik.ApplicationInfo, error) {
+func (m *mockClient) UpdateApplication(_ context.Context, _, _, _ string, _ int32, _ *authentik.ApplicationOptions) (*authentik.ApplicationInfo, error) {
+	if m.updateAppRes == nil && m.updateAppErr == nil {
+		return m.createAppRes, nil // the final step of a create
+	}
 	return m.updateAppRes, m.updateAppErr
 }
 
@@ -362,12 +387,9 @@ func TestReconcile_ClientCreationFailure(t *testing.T) {
 		},
 	}
 
-	result, err := r.Reconcile(context.Background(), reqFor("test-app", "default"))
+	_, err := r.Reconcile(context.Background(), reqFor("test-app", "default"))
 	if err == nil {
 		t.Fatal("expected error for client creation failure")
-	}
-	if result.RequeueAfter != DefaultRequeueDelay {
-		t.Errorf("expected RequeueAfter=%v, got %v", DefaultRequeueDelay, result.RequeueAfter)
 	}
 }
 
@@ -380,12 +402,9 @@ func TestReconcile_ProviderFailure(t *testing.T) {
 	mock.getProviderByNameErr = fmt.Errorf("authentik unavailable")
 	r := newReconciler(s, app, mock)
 
-	result, err := r.Reconcile(context.Background(), reqFor("test-app", "default"))
+	_, err := r.Reconcile(context.Background(), reqFor("test-app", "default"))
 	if err == nil {
 		t.Fatal("expected error for provider failure")
-	}
-	if result.RequeueAfter != DefaultRequeueDelay {
-		t.Errorf("expected RequeueAfter=%v, got %v", DefaultRequeueDelay, result.RequeueAfter)
 	}
 }
 
@@ -398,12 +417,9 @@ func TestReconcile_ApplicationFailure(t *testing.T) {
 	mock.getAppBySlugErr = fmt.Errorf("authentik unavailable")
 	r := newReconciler(s, app, mock)
 
-	result, err := r.Reconcile(context.Background(), reqFor("test-app", "default"))
+	_, err := r.Reconcile(context.Background(), reqFor("test-app", "default"))
 	if err == nil {
 		t.Fatal("expected error for application failure")
-	}
-	if result.RequeueAfter != DefaultRequeueDelay {
-		t.Errorf("expected RequeueAfter=%v, got %v", DefaultRequeueDelay, result.RequeueAfter)
 	}
 }
 
@@ -416,12 +432,9 @@ func TestReconcile_SecretFailure(t *testing.T) {
 	mock.getProviderURLsErr = fmt.Errorf("failed to get URLs")
 	r := newReconciler(s, app, mock)
 
-	result, err := r.Reconcile(context.Background(), reqFor("test-app", "default"))
+	_, err := r.Reconcile(context.Background(), reqFor("test-app", "default"))
 	if err == nil {
 		t.Fatal("expected error for secret failure")
-	}
-	if result.RequeueAfter != DefaultRequeueDelay {
-		t.Errorf("expected RequeueAfter=%v, got %v", DefaultRequeueDelay, result.RequeueAfter)
 	}
 }
 
@@ -544,12 +557,9 @@ func TestHandleDeletion_DeleteAppError(t *testing.T) {
 	}
 	r := newReconciler(s, app, mock)
 
-	result, err := r.Reconcile(context.Background(), reqFor("test-app", "default"))
+	_, err := r.Reconcile(context.Background(), reqFor("test-app", "default"))
 	if err == nil {
 		t.Fatal("expected error for delete app failure")
-	}
-	if result.RequeueAfter != DefaultRequeueDelay {
-		t.Errorf("expected RequeueAfter=%v, got %v", DefaultRequeueDelay, result.RequeueAfter)
 	}
 }
 
@@ -955,12 +965,9 @@ func TestHandleDeletion_AppDeleteSucceedsProviderDeleteFails(t *testing.T) {
 	}
 	r := newReconciler(s, app, mock)
 
-	result, err := r.Reconcile(context.Background(), reqFor("test-app", "default"))
+	_, err := r.Reconcile(context.Background(), reqFor("test-app", "default"))
 	if err == nil {
 		t.Fatal("expected error for provider delete failure")
-	}
-	if result.RequeueAfter != DefaultRequeueDelay {
-		t.Errorf("expected RequeueAfter=%v, got %v", DefaultRequeueDelay, result.RequeueAfter)
 	}
 
 	// Finalizer should still be present
@@ -994,12 +1001,9 @@ func TestHandleDeletion_ProviderCheckFails(t *testing.T) {
 	}
 	r := newReconciler(s, app, mock)
 
-	result, err := r.Reconcile(context.Background(), reqFor("test-app", "default"))
+	_, err := r.Reconcile(context.Background(), reqFor("test-app", "default"))
 	if err == nil {
 		t.Fatal("expected error for provider check failure")
-	}
-	if result.RequeueAfter != DefaultRequeueDelay {
-		t.Errorf("expected RequeueAfter=%v, got %v", DefaultRequeueDelay, result.RequeueAfter)
 	}
 }
 
@@ -1170,12 +1174,9 @@ func TestReconcile_UpdateProviderFailure(t *testing.T) {
 	mock.updateProviderErr = fmt.Errorf("update denied")
 	r := newReconciler(s, app, mock)
 
-	result, err := r.Reconcile(context.Background(), reqFor("test-app", "default"))
+	_, err := r.Reconcile(context.Background(), reqFor("test-app", "default"))
 	if err == nil {
 		t.Fatal("expected error for update provider failure")
-	}
-	if result.RequeueAfter != DefaultRequeueDelay {
-		t.Errorf("expected RequeueAfter=%v, got %v", DefaultRequeueDelay, result.RequeueAfter)
 	}
 
 	updated := &authentikv1alpha1.AuthentikOAuth2Application{}

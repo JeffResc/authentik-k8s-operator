@@ -182,12 +182,9 @@ func TestSAMLReconcile_MetadataRetrievalFailure(t *testing.T) {
 	mock.getSAMLMetadataErr = fmt.Errorf("metadata unavailable")
 	r := newSAMLReconciler(s, app, mock)
 
-	result, err := r.Reconcile(context.Background(), reqFor("test-saml-app", "default"))
+	_, err := r.Reconcile(context.Background(), reqFor("test-saml-app", "default"))
 	if err == nil {
 		t.Fatal("expected error for metadata retrieval failure")
-	}
-	if result.RequeueAfter != DefaultRequeueDelay {
-		t.Errorf("expected RequeueAfter=%v, got %v", DefaultRequeueDelay, result.RequeueAfter)
 	}
 
 	updated := &authentikv1alpha1.AuthentikSAMLApplication{}
@@ -240,12 +237,9 @@ func TestSAMLReconcile_ProviderCreationFailure(t *testing.T) {
 	mock.createSAMLProviderRes = nil
 	r := newSAMLReconciler(s, app, mock)
 
-	result, err := r.Reconcile(context.Background(), reqFor("test-saml-app", "default"))
+	_, err := r.Reconcile(context.Background(), reqFor("test-saml-app", "default"))
 	if err == nil {
 		t.Fatal("expected error for provider creation failure")
-	}
-	if result.RequeueAfter != DefaultRequeueDelay {
-		t.Errorf("expected RequeueAfter=%v, got %v", DefaultRequeueDelay, result.RequeueAfter)
 	}
 }
 
@@ -258,12 +252,9 @@ func TestSAMLReconcile_ApplicationFailure(t *testing.T) {
 	mock.getAppBySlugErr = fmt.Errorf("authentik unavailable")
 	r := newSAMLReconciler(s, app, mock)
 
-	result, err := r.Reconcile(context.Background(), reqFor("test-saml-app", "default"))
+	_, err := r.Reconcile(context.Background(), reqFor("test-saml-app", "default"))
 	if err == nil {
 		t.Fatal("expected error for application failure")
-	}
-	if result.RequeueAfter != DefaultRequeueDelay {
-		t.Errorf("expected RequeueAfter=%v, got %v", DefaultRequeueDelay, result.RequeueAfter)
 	}
 }
 
@@ -304,12 +295,9 @@ func TestSAMLHandleDeletion_AppDeleteFails(t *testing.T) {
 	}
 	r := newSAMLReconciler(s, app, mock)
 
-	result, err := r.Reconcile(context.Background(), reqFor("test-saml-app", "default"))
+	_, err := r.Reconcile(context.Background(), reqFor("test-saml-app", "default"))
 	if err == nil {
 		t.Fatal("expected error for app delete failure")
-	}
-	if result.RequeueAfter != DefaultRequeueDelay {
-		t.Errorf("expected RequeueAfter=%v, got %v", DefaultRequeueDelay, result.RequeueAfter)
 	}
 }
 
@@ -328,12 +316,9 @@ func TestSAMLHandleDeletion_ProviderDeleteFails(t *testing.T) {
 	}
 	r := newSAMLReconciler(s, app, mock)
 
-	result, err := r.Reconcile(context.Background(), reqFor("test-saml-app", "default"))
+	_, err := r.Reconcile(context.Background(), reqFor("test-saml-app", "default"))
 	if err == nil {
 		t.Fatal("expected error for provider delete failure")
-	}
-	if result.RequeueAfter != DefaultRequeueDelay {
-		t.Errorf("expected RequeueAfter=%v, got %v", DefaultRequeueDelay, result.RequeueAfter)
 	}
 
 	// Finalizer should still be present
@@ -571,9 +556,9 @@ func (m *samlRecordingMock) CreateApplication(ctx context.Context, slug, name st
 	return m.mockClient.CreateApplication(ctx, slug, name, providerID, opts)
 }
 
-func (m *samlRecordingMock) UpdateApplication(ctx context.Context, slug, name string, providerID int32, opts *authentik.ApplicationOptions) (*authentik.ApplicationInfo, error) {
+func (m *samlRecordingMock) UpdateApplication(ctx context.Context, currentSlug, slug, name string, providerID int32, opts *authentik.ApplicationOptions) (*authentik.ApplicationInfo, error) {
 	m.updatedAppSlugs = append(m.updatedAppSlugs, slug)
-	return m.mockClient.UpdateApplication(ctx, slug, name, providerID, opts)
+	return m.mockClient.UpdateApplication(ctx, currentSlug, slug, name, providerID, opts)
 }
 
 func (m *samlRecordingMock) DeleteApplication(ctx context.Context, slug string) error {

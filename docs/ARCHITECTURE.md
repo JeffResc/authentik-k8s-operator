@@ -60,8 +60,18 @@ The Kubernetes secret is cleaned up automatically via owner references (garbage 
 ## Requeue Strategy
 
 - **Periodic**: Every 5 minutes for drift detection (ensures Authentik stays in sync)
-- **Immediate on error**: Transient errors (API failures) return both `RequeueAfter` and the error
+- **Backoff on error**: A failed reconcile is retried after 1 second. The delay doubles with each failure, up to 10 minutes
 - **No requeue on user error**: Invalid templates don't requeue — the user must fix the CR
+- **Spec changes only**: An update of only the status or the metadata of a CR does not trigger a reconcile. Otherwise, the status that the operator writes would bypass the backoff
+
+## Failure Safety
+
+- **Creation**: The operator creates a provider or an application under the temporary name `creating_<CR UID>` and records its ID in the status. Then it sets the final name. After a crash, the temporary name identifies the object, so the operator can continue or delete it
+- **Group bindings**: Authentik opens an application without bindings to every user. A new application gets its provider only after its bindings exist. For a change, the operator creates new bindings before it deletes old ones
+- **Secret rename**: The operator deletes the old secret only after the new one exists
+- **API client**: All controllers share one client, which limits requests to 10 per second. An attempt times out after 30 seconds. A 404 response that does not come from Authentik, or an empty success response, is an error
+- **Readiness**: A background check polls Authentik every 10 seconds. The probe reports its result, and tolerates an outage for `--readiness-grace-period`
+- **Event webhook**: The leader registers the webhook in Authentik and tries again until it succeeds. The registration stays when a pod stops. The Helm pre-delete hook removes it. If you disable the feature without an uninstall, run the operator with `--cleanup-event-webhooks`
 
 ## Key Packages
 

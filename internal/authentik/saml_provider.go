@@ -67,7 +67,7 @@ func (c *APIClient) GetSAMLProviderByID(ctx context.Context, id int32) (*SAMLPro
 
 // CreateSAMLProvider creates a new SAML provider
 func (c *APIClient) CreateSAMLProvider(ctx context.Context, name string, opts *SAMLProviderOptions) (*SAMLProviderInfo, error) {
-	req, err := c.buildSAMLProviderRequest(ctx, name, opts)
+	req, err := c.buildSAMLProviderRequest(ctx, 0, name, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -82,7 +82,7 @@ func (c *APIClient) CreateSAMLProvider(ctx context.Context, name string, opts *S
 
 // UpdateSAMLProvider updates an existing SAML provider
 func (c *APIClient) UpdateSAMLProvider(ctx context.Context, id int32, name string, opts *SAMLProviderOptions) (*SAMLProviderInfo, error) {
-	req, err := c.buildSAMLProviderRequest(ctx, name, opts)
+	req, err := c.buildSAMLProviderRequest(ctx, id, name, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -116,9 +116,9 @@ func (c *APIClient) GetSAMLProviderMetadata(ctx context.Context, providerID int3
 	return metadata.GetMetadata(), nil
 }
 
-// checkSAMLIdentityUnused returns an error if a SAML provider other than name
+// checkSAMLIdentityUnused returns an error if a SAML provider other than id
 // already uses value as its issuer override or audience. field is "issuer" or "audience".
-func (c *APIClient) checkSAMLIdentityUnused(ctx context.Context, name, field, value string) error {
+func (c *APIClient) checkSAMLIdentityUnused(ctx context.Context, id int32, field, value string) error {
 	listReq := c.api.ProvidersAPI.ProvidersSamlList(ctx)
 	if field == "issuer" {
 		listReq = listReq.IssuerOverride(value)
@@ -131,7 +131,7 @@ func (c *APIClient) checkSAMLIdentityUnused(ctx context.Context, name, field, va
 	}
 
 	for _, p := range providers.Results {
-		if p.Name == name {
+		if p.Pk == id {
 			continue
 		}
 		used := p.GetAudience()
@@ -145,7 +145,9 @@ func (c *APIClient) checkSAMLIdentityUnused(ctx context.Context, name, field, va
 	return nil
 }
 
-func (c *APIClient) buildSAMLProviderRequest(ctx context.Context, name string, opts *SAMLProviderOptions) (*api.SAMLProviderRequest, error) {
+// buildSAMLProviderRequest builds the request for the provider with this id, or
+// for a new provider if id is 0.
+func (c *APIClient) buildSAMLProviderRequest(ctx context.Context, id int32, name string, opts *SAMLProviderOptions) (*api.SAMLProviderRequest, error) {
 	if opts == nil {
 		return nil, fmt.Errorf("SAML provider options are required")
 	}
@@ -179,13 +181,13 @@ func (c *APIClient) buildSAMLProviderRequest(ctx context.Context, name string, o
 	req := api.NewSAMLProviderRequest(name, authFlow.Pk, invalidationFlow.Pk, opts.ACSUrl)
 
 	if opts.Issuer != "" {
-		if err := c.checkSAMLIdentityUnused(ctx, name, "issuer", opts.Issuer); err != nil {
+		if err := c.checkSAMLIdentityUnused(ctx, id, "issuer", opts.Issuer); err != nil {
 			return nil, err
 		}
 		req.SetIssuerOverride(opts.Issuer)
 	}
 	if opts.Audience != "" {
-		if err := c.checkSAMLIdentityUnused(ctx, name, "audience", opts.Audience); err != nil {
+		if err := c.checkSAMLIdentityUnused(ctx, id, "audience", opts.Audience); err != nil {
 			return nil, err
 		}
 		req.SetAudience(opts.Audience)

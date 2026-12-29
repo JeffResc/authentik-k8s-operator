@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -14,8 +13,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	ctrlcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -50,16 +49,6 @@ type AuthentikGroupReconciler struct {
 	// EventChannel receives external events (e.g. from the Authentik webhook
 	// receiver) that should trigger reconciliation.
 	EventChannel <-chan event.GenericEvent
-
-	errors     *errorTracker
-	errorsOnce sync.Once
-}
-
-// ensureErrorTracker lazily initializes the error tracker.
-func (r *AuthentikGroupReconciler) ensureErrorTracker() {
-	r.errorsOnce.Do(func() {
-		r.errors = newErrorTracker()
-	})
 }
 
 // +kubebuilder:rbac:groups=goauthentik.io,resources=authentikgroups,verbs=get;list;watch;create;update;patch;delete
@@ -78,8 +67,6 @@ func (r *AuthentikGroupReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		}
 		reconcileTotal.WithLabelValues("AuthentikGroup", res).Inc()
 	}()
-	r.ensureErrorTracker()
-	key := req.NamespacedName.String() //nolint:staticcheck // QF1008 suggestion doesn't apply to ctrl.Request
 
 	group := &authentikv1alpha1.AuthentikGroup{}
 	if err := r.Get(ctx, req.NamespacedName, group); err != nil {
@@ -98,7 +85,7 @@ func (r *AuthentikGroupReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			authentikv1alpha1.ReasonAuthentikError, fmt.Sprintf("Failed to create Authentik client: %v", err)); condErr != nil {
 			logger.Error(condErr, "failed to update status condition")
 		}
-		return ctrl.Result{RequeueAfter: r.errors.recordError(key, r.RequeueDelay)}, fmt.Errorf("failed to create Authentik client: %w", err)
+		return ctrl.Result{}, fmt.Errorf("failed to create Authentik client: %w", err)
 	}
 
 	if !group.DeletionTimestamp.IsZero() {
@@ -134,7 +121,7 @@ func (r *AuthentikGroupReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			authentikv1alpha1.ReasonAuthentikError, fmt.Sprintf("Failed to reconcile group: %v", err)); condErr != nil {
 			logger.Error(condErr, "failed to update status condition")
 		}
-		return ctrl.Result{RequeueAfter: r.errors.recordError(key, r.RequeueDelay)}, fmt.Errorf("failed to reconcile group: %w", err)
+		return ctrl.Result{}, fmt.Errorf("failed to reconcile group: %w", err)
 	}
 
 	generationChanged := group.Status.ObservedGeneration != group.Generation
@@ -152,8 +139,6 @@ func (r *AuthentikGroupReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		r.Recorder.Eventf(group, nil, corev1.EventTypeNormal, "Synced", "Reconcile",
 			"Group synced to Authentik (uid=%s)", info.UID)
 	}
-
-	r.errors.recordSuccess(key)
 
 	logger.Info("successfully reconciled AuthentikGroup", "groupUID", info.UID)
 
@@ -217,7 +202,6 @@ func groupOwner(group *authentikv1alpha1.AuthentikGroup) string {
 
 func (r *AuthentikGroupReconciler) handleDeletion(ctx context.Context, group *authentikv1alpha1.AuthentikGroup, akClient authentik.Client) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
-	key := client.ObjectKeyFromObject(group).String()
 
 	if !controllerutil.ContainsFinalizer(group, GroupFinalizerName) {
 		return ctrl.Result{}, nil
@@ -228,10 +212,17 @@ func (r *AuthentikGroupReconciler) handleDeletion(ctx context.Context, group *au
 	if group.Spec.DeletionPolicy == authentikv1alpha1.DeletionPolicyRetain {
 		logger.Info("deletion policy is Retain, keeping group in Authentik", "uid", group.Status.GroupUID)
 		r.Recorder.Eventf(group, nil, corev1.EventTypeNormal, "Retained", "Delete", "Authentik group retained (deletionPolicy=Retain)")
-	} else if group.Status.GroupUID != "" {
-		existing, err := akClient.GetGroupByUID(ctx, group.Status.GroupUID)
+	} else {
+		// If the UID was not recorded, the owner marker still identifies the group
+		var existing *authentik.GroupInfo
+		var err error
+		if group.Status.GroupUID != "" {
+			existing, err = akClient.GetGroupByUID(ctx, group.Status.GroupUID)
+		} else {
+			existing, err = akClient.GetGroupByName(ctx, group.GetGroupName())
+		}
 		if err != nil {
-			return ctrl.Result{RequeueAfter: r.errors.recordError(key, r.RequeueDelay)}, fmt.Errorf("failed to check if group exists: %w", err)
+			return ctrl.Result{}, fmt.Errorf("failed to check if group exists: %w", err)
 		}
 		switch {
 		case existing == nil:
@@ -241,10 +232,10 @@ func (r *AuthentikGroupReconciler) handleDeletion(ctx context.Context, group *au
 			r.Recorder.Eventf(group, nil, corev1.EventTypeWarning, "NotOwned", "Delete",
 				"Authentik group %s is not owned by this resource and was not deleted", existing.UID)
 		default:
-			if err := akClient.DeleteGroup(ctx, group.Status.GroupUID); err != nil {
-				return ctrl.Result{RequeueAfter: r.errors.recordError(key, r.RequeueDelay)}, fmt.Errorf("failed to delete group from Authentik: %w", err)
+			if err := akClient.DeleteGroup(ctx, existing.UID); err != nil {
+				return ctrl.Result{}, fmt.Errorf("failed to delete group from Authentik: %w", err)
 			}
-			logger.Info("deleted group from Authentik", "uid", group.Status.GroupUID)
+			logger.Info("deleted group from Authentik", "uid", existing.UID)
 			r.Recorder.Eventf(group, nil, corev1.EventTypeNormal, "Deleted", "Delete", "Authentik group cleaned up")
 		}
 	}
@@ -302,8 +293,8 @@ func (r *AuthentikGroupReconciler) setCondition(ctx context.Context, group *auth
 // SetupWithManager sets up the controller with the Manager.
 func (r *AuthentikGroupReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	b := ctrl.NewControllerManagedBy(mgr).
-		For(&authentikv1alpha1.AuthentikGroup{}).
-		WithOptions(ctrlcontroller.Options{MaxConcurrentReconciles: 2})
+		For(&authentikv1alpha1.AuthentikGroup{}, builder.WithPredicates(ResourcePredicate)).
+		WithOptions(Options())
 
 	if r.EventChannel != nil {
 		b = b.WatchesRawSource(source.Channel(r.EventChannel, &handler.EnqueueRequestForObject{}))

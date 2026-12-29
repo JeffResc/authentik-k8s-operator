@@ -176,12 +176,9 @@ func TestGroupReconcile_AuthentikErrorSetsNotReady(t *testing.T) {
 	r := newGroupReconciler(s, g, mock)
 	r.AllowPrivilegedGroupFields = true
 
-	result, err := r.Reconcile(context.Background(), reqFor("g", "default"))
+	_, err := r.Reconcile(context.Background(), reqFor("g", "default"))
 	if err == nil {
 		t.Fatal("expected error")
-	}
-	if result.RequeueAfter == 0 {
-		t.Error("expected RequeueAfter on error")
 	}
 
 	cond := meta.FindStatusCondition(getGroup(t, r, "g").Status.Conditions, authentikv1alpha1.ConditionTypeReady)
