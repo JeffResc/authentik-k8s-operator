@@ -248,7 +248,7 @@ To bring an existing group under management (for example, a group that an earlie
 | `authentik.existingSecret.name` | `""` | Secret containing API token (required) |
 | `authentik.existingSecret.key` | `token` | Key in secret containing token |
 | `replicaCount` | `1` | Number of operator replicas |
-| `image.repository` | `ghcr.io/JeffResc/authentik-k8s-operator` | Image repository |
+| `image.repository` | `ghcr.io/jeffresc/authentik-operator` | Image repository |
 | `image.tag` | Chart appVersion | Image tag |
 | `resources.limits.cpu` | `500m` | CPU limit |
 | `resources.limits.memory` | `128Mi` | Memory limit |

@@ -3,7 +3,7 @@
 replicaCount: 1
 
 image:
-  repository: ghcr.io/JeffResc/authentik-k8s-operator
+  repository: ghcr.io/jeffresc/authentik-operator
   pullPolicy: IfNotPresent
   # Overrides the image tag whose default is the chart appVersion
   tag: ""
