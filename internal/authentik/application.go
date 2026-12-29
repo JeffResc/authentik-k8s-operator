@@ -47,9 +47,12 @@ type ApplicationOptions struct {
 }
 
 // buildApplicationRequest constructs an ApplicationRequest with all shared options.
+// A providerID of 0 sets no provider.
 func buildApplicationRequest(name, slug string, providerID int32, opts *ApplicationOptions) (*api.ApplicationRequest, error) {
 	req := api.NewApplicationRequest(name, slug)
-	req.SetProvider(providerID)
+	if providerID != 0 {
+		req.SetProvider(providerID)
+	}
 
 	if opts != nil {
 		if opts.Group != "" {
@@ -104,14 +107,14 @@ func (c *APIClient) CreateApplication(ctx context.Context, slug, name string, pr
 	return appInfoFromResponse(app), nil
 }
 
-// UpdateApplication updates an existing application
-func (c *APIClient) UpdateApplication(ctx context.Context, slug, name string, providerID int32, opts *ApplicationOptions) (*ApplicationInfo, error) {
+// UpdateApplication updates the application with currentSlug and sets its slug to slug
+func (c *APIClient) UpdateApplication(ctx context.Context, currentSlug, slug, name string, providerID int32, opts *ApplicationOptions) (*ApplicationInfo, error) {
 	req, err := buildApplicationRequest(name, slug, providerID, opts)
 	if err != nil {
 		return nil, err
 	}
 
-	app, _, err := c.api.CoreAPI.CoreApplicationsUpdate(ctx, slug).ApplicationRequest(*req).Execute()
+	app, _, err := c.api.CoreAPI.CoreApplicationsUpdate(ctx, currentSlug).ApplicationRequest(*req).Execute()
 	if err != nil {
 		return nil, extractAPIError(err, "failed to update application")
 	}

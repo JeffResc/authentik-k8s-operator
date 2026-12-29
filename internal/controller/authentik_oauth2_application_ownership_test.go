@@ -35,9 +35,9 @@ func (m *recordingClient) CreateApplication(ctx context.Context, slug, name stri
 	return m.mockClient.CreateApplication(ctx, slug, name, providerID, opts)
 }
 
-func (m *recordingClient) UpdateApplication(ctx context.Context, slug, name string, providerID int32, opts *authentik.ApplicationOptions) (*authentik.ApplicationInfo, error) {
+func (m *recordingClient) UpdateApplication(ctx context.Context, currentSlug, slug, name string, providerID int32, opts *authentik.ApplicationOptions) (*authentik.ApplicationInfo, error) {
 	m.calls = append(m.calls, "UpdateApplication")
-	return m.mockClient.UpdateApplication(ctx, slug, name, providerID, opts)
+	return m.mockClient.UpdateApplication(ctx, currentSlug, slug, name, providerID, opts)
 }
 
 func (m *recordingClient) DeleteApplication(ctx context.Context, slug string) error {

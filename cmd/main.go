@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"os"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	_ "go.uber.org/automaxprocs"
@@ -204,6 +203,14 @@ func main() {
 		os.Exit(1)
 	}
 
+	// The controllers share one client, because each client has its own rate limiter.
+	akClient, err := authentik.NewClient(authentikURL, authentikToken)
+	if err != nil {
+		setupLog.Error(err, "unable to create Authentik client")
+		os.Exit(1)
+	}
+	newAuthentikClient := func(string, string) (authentik.Client, error) { return akClient, nil }
+
 	reconciler := &controller.AuthentikOAuth2ApplicationReconciler{
 		Client:                 mgr.GetClient(),
 		Scheme:                 mgr.GetScheme(),
@@ -212,9 +219,7 @@ func main() {
 		AuthentikToken:         authentikToken,
 		RequeueDelay:           requeueInterval,
 		AllowedSigningKeypairs: allowedSigningKeypairs,
-		NewAuthentikClient: func(baseURL, token string) (authentik.Client, error) {
-			return authentik.NewClient(baseURL, token)
-		},
+		NewAuthentikClient:     newAuthentikClient,
 	}
 
 	// Set up one event webhook channel per controller if enabled. A shared
@@ -244,9 +249,7 @@ func main() {
 		AuthentikToken:         authentikToken,
 		RequeueDelay:           requeueInterval,
 		AllowedSigningKeypairs: allowedSigningKeypairs,
-		NewAuthentikClient: func(baseURL, token string) (authentik.Client, error) {
-			return authentik.NewClient(baseURL, token)
-		},
+		NewAuthentikClient:     newAuthentikClient,
 	}
 	if samlEventChan != nil {
 		samlReconciler.EventChannel = samlEventChan
@@ -264,9 +267,7 @@ func main() {
 		AuthentikToken:             authentikToken,
 		RequeueDelay:               requeueInterval,
 		AllowPrivilegedGroupFields: allowGroupPrivilegedFields,
-		NewAuthentikClient: func(baseURL, token string) (authentik.Client, error) {
-			return authentik.NewClient(baseURL, token)
-		},
+		NewAuthentikClient:         newAuthentikClient,
 	}
 	if groupEventChan != nil {
 		groupReconciler.EventChannel = groupEventChan
@@ -297,31 +298,19 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Create a reusable client for readiness probes to avoid allocating
-	// a new HTTP client and TCP connection on every probe request.
-	// The probe tolerates transient Authentik downtime by caching the last
-	// successful check and only reporting unready after the grace period.
+	// The readiness probe has its own client, so that the rate limit of the
+	// controllers does not delay it.
 	readinessClient, err := authentik.NewClient(authentikURL, authentikToken)
 	if err != nil {
 		setupLog.Error(err, "unable to create Authentik client for readiness probe")
 		os.Exit(1)
 	}
-	var lastHealthyTime atomic.Value
-	lastHealthyTime.Store(time.Now())
-	authentikReadyCheck := func(req *http.Request) error {
-		ctx, cancel := context.WithTimeout(req.Context(), 5*time.Second)
-		defer cancel()
-		if err := readinessClient.HealthCheck(ctx); err != nil {
-			lastHealthy := lastHealthyTime.Load().(time.Time)
-			if time.Since(lastHealthy) < readinessGracePeriod {
-				return nil // within grace period, report ready
-			}
-			return err
-		}
-		lastHealthyTime.Store(time.Now())
-		return nil
+	readiness := authentik.NewReadinessChecker(readinessClient, readinessGracePeriod)
+	if err := mgr.Add(readiness); err != nil {
+		setupLog.Error(err, "unable to add readiness checker")
+		os.Exit(1)
 	}
-	if err := mgr.AddReadyzCheck("readyz", authentikReadyCheck); err != nil {
+	if err := mgr.AddReadyzCheck("readyz", readiness.Check); err != nil {
 		setupLog.Error(err, "unable to set up ready check")
 		os.Exit(1)
 	}
@@ -363,37 +352,11 @@ func main() {
 		}
 
 		// Register the webhook transport and notification rule in Authentik
-		akClient, err := authentik.NewClient(authentikURL, authentikToken)
-		if err != nil {
-			setupLog.Error(err, "failed to create Authentik client for event webhook registration")
+		if err := mgr.Add(&webhook.Registrar{Register: func(ctx context.Context) error {
+			return akClient.EnsureEventWebhookConfig(ctx, eventWebhookExternalURL+"/webhook", eventWebhookSecret)
+		}}); err != nil {
+			setupLog.Error(err, "unable to add event webhook registrar")
 			os.Exit(1)
-		}
-
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		if err := akClient.EnsureEventWebhookConfig(ctx, eventWebhookExternalURL+"/webhook", eventWebhookSecret); err != nil {
-			setupLog.Error(err, "failed to register event webhook in Authentik")
-			// Non-fatal: the operator can still work with polling-based drift detection
-			setupLog.Info("event webhook registration failed, falling back to polling-only drift detection")
-		} else {
-			setupLog.Info("event webhook registered in Authentik", "url", eventWebhookExternalURL+"/webhook")
-		}
-		cancel()
-
-		// Register a cleanup runnable that removes the webhook config from
-		// Authentik when the operator shuts down gracefully.
-		if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
-			<-ctx.Done()
-			setupLog.Info("cleaning up event webhook configuration in Authentik")
-			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cleanupCancel()
-			if err := akClient.CleanupEventWebhookConfig(cleanupCtx); err != nil {
-				setupLog.Error(err, "failed to clean up event webhook config from Authentik")
-			} else {
-				setupLog.Info("event webhook configuration cleaned up from Authentik")
-			}
-			return nil
-		})); err != nil {
-			setupLog.Error(err, "unable to add event webhook cleanup runnable")
 		}
 	}
 

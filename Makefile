@@ -46,6 +46,10 @@ vet: ## Run go vet against code.
 test: manifests generate fmt vet ## Run tests.
 	go test ./... -coverprofile cover.out
 
+.PHONY: test-chaos
+test-chaos: ## Run the chaos tests.
+	go test ./internal/chaos/... -v -count=1
+
 ##@ Build
 
 .PHONY: build

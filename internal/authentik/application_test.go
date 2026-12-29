@@ -140,7 +140,7 @@ func TestUpdateApplication_Success(t *testing.T) {
 	defer server.Close()
 
 	c := newTestClient(t, server)
-	info, err := c.UpdateApplication(context.Background(), "my-app", "Updated App", 1, nil)
+	info, err := c.UpdateApplication(context.Background(), "my-app", "my-app", "Updated App", 1, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

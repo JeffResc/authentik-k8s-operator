@@ -43,6 +43,21 @@ go test ./... -v
 go test ./internal/template/... -v
 ```
 
+### Chaos Tests
+
+The tests in `internal/chaos` run the controllers against a fake Authentik and a
+fake Kubernetes API while they inject faults. They need no cluster. Time is
+virtual, so an outage of several hours takes milliseconds.
+
+```bash
+# Run the chaos tests
+make test-chaos
+
+# Run more random fault schedules, or replay one
+CHAOS_SEEDS=60 go test ./internal/chaos/ -run TestSoak
+CHAOS_SEED=7 go test ./internal/chaos/ -run TestSoak -v
+```
+
 ## Code Style
 
 This project uses `golangci-lint` with the configuration in `.golangci.yaml`. Before submitting a PR, ensure your code passes all checks:
@@ -107,6 +122,7 @@ make helm-package
 ├── hack/                  # Scripts (e2e tests, boilerplate)
 ├── internal/
 │   ├── authentik/         # Authentik API client
+│   ├── chaos/             # Chaos tests
 │   ├── controller/        # Reconciliation logic
 │   └── template/          # Secret template rendering
 ```

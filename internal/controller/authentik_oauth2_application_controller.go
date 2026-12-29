@@ -3,9 +3,7 @@ package controller
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -15,8 +13,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	ctrlcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -60,16 +58,6 @@ type AuthentikOAuth2ApplicationReconciler struct {
 	// receiver) that should trigger reconciliation. Optional — leave nil to
 	// disable external event-driven reconciliation.
 	EventChannel <-chan event.GenericEvent
-
-	errors     *errorTracker
-	errorsOnce sync.Once
-}
-
-// ensureErrorTracker lazily initializes the error tracker.
-func (r *AuthentikOAuth2ApplicationReconciler) ensureErrorTracker() {
-	r.errorsOnce.Do(func() {
-		r.errors = newErrorTracker()
-	})
 }
 
 // +kubebuilder:rbac:groups=goauthentik.io,resources=authentikoauth2applications,verbs=get;list;watch;create;update;patch;delete
@@ -89,8 +77,6 @@ func (r *AuthentikOAuth2ApplicationReconciler) Reconcile(ctx context.Context, re
 		}
 		reconcileTotal.WithLabelValues("AuthentikOAuth2Application", res).Inc()
 	}()
-	r.ensureErrorTracker()
-	key := req.NamespacedName.String() //nolint:staticcheck // QF1008 suggestion doesn't apply to ctrl.Request
 
 	// Fetch the AuthentikOAuth2Application instance
 	app := &authentikv1alpha1.AuthentikOAuth2Application{}
@@ -112,7 +98,7 @@ func (r *AuthentikOAuth2ApplicationReconciler) Reconcile(ctx context.Context, re
 			authentikv1alpha1.ReasonAuthentikError, fmt.Sprintf("Failed to create Authentik client: %v", err)); condErr != nil {
 			logger.Error(condErr, "failed to update status condition")
 		}
-		return ctrl.Result{RequeueAfter: r.errors.recordError(key, r.RequeueDelay)}, fmt.Errorf("failed to create Authentik client: %w", err)
+		return ctrl.Result{}, fmt.Errorf("failed to create Authentik client: %w", err)
 	}
 
 	// Handle deletion
@@ -162,7 +148,7 @@ func (r *AuthentikOAuth2ApplicationReconciler) Reconcile(ctx context.Context, re
 			authentikv1alpha1.ReasonAuthentikError, fmt.Sprintf("Failed to reconcile provider: %v", err)); condErr != nil {
 			logger.Error(condErr, "failed to update status condition")
 		}
-		return ctrl.Result{RequeueAfter: r.errors.recordError(key, r.RequeueDelay)}, fmt.Errorf("failed to reconcile provider: %w", err)
+		return ctrl.Result{}, fmt.Errorf("failed to reconcile provider: %w", err)
 	}
 
 	// Reconcile the application
@@ -174,7 +160,7 @@ func (r *AuthentikOAuth2ApplicationReconciler) Reconcile(ctx context.Context, re
 			authentikv1alpha1.ReasonAuthentikError, fmt.Sprintf("Failed to reconcile application: %v", err)); condErr != nil {
 			logger.Error(condErr, "failed to update status condition")
 		}
-		return ctrl.Result{RequeueAfter: r.errors.recordError(key, r.RequeueDelay)}, fmt.Errorf("failed to reconcile application: %w", err)
+		return ctrl.Result{}, fmt.Errorf("failed to reconcile application: %w", err)
 	}
 
 	// Reconcile the secret
@@ -185,7 +171,7 @@ func (r *AuthentikOAuth2ApplicationReconciler) Reconcile(ctx context.Context, re
 			authentikv1alpha1.ReasonSecretError, fmt.Sprintf("Failed to reconcile secret: %v", err)); condErr != nil {
 			logger.Error(condErr, "failed to update status condition")
 		}
-		return ctrl.Result{RequeueAfter: r.errors.recordError(key, r.RequeueDelay)}, fmt.Errorf("failed to reconcile secret: %w", err)
+		return ctrl.Result{}, fmt.Errorf("failed to reconcile secret: %w", err)
 	}
 
 	// Emit event on first sync or when spec changes (not on periodic drift checks)
@@ -209,8 +195,6 @@ func (r *AuthentikOAuth2ApplicationReconciler) Reconcile(ctx context.Context, re
 			"Application synced to Authentik (provider=%d, secret=%s)", providerInfo.ID, app.GetSecretName())
 	}
 
-	r.errors.recordSuccess(key)
-
 	logger.Info("successfully reconciled AuthentikOAuth2Application",
 		"applicationUID", appInfo.UID,
 		"providerID", providerInfo.ID,
@@ -223,7 +207,6 @@ func (r *AuthentikOAuth2ApplicationReconciler) Reconcile(ctx context.Context, re
 // handleDeletion handles the deletion of an AuthentikOAuth2Application
 func (r *AuthentikOAuth2ApplicationReconciler) handleDeletion(ctx context.Context, app *authentikv1alpha1.AuthentikOAuth2Application, akClient authentik.Client) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
-	key := client.ObjectKeyFromObject(app).String()
 
 	if !controllerutil.ContainsFinalizer(app, FinalizerName) {
 		return ctrl.Result{}, nil
@@ -232,13 +215,24 @@ func (r *AuthentikOAuth2ApplicationReconciler) handleDeletion(ctx context.Contex
 	logger.Info("handling deletion of AuthentikOAuth2Application")
 
 	// Delete the application from Authentik
-	if err := deleteOwnedApplication(ctx, akClient, app.GetSlug(), app.Status.ApplicationUID); err != nil {
+	if err := deleteOwnedApplication(ctx, akClient, app, app.GetSlug(), app.Status.ApplicationUID); err != nil {
 		logger.Error(err, "failed to delete application from Authentik")
 		if condErr := r.setCondition(ctx, app, metav1.ConditionFalse,
 			authentikv1alpha1.ReasonDeletionFailed, fmt.Sprintf("Failed to delete application: %v", err)); condErr != nil {
 			logger.Error(condErr, "failed to update status condition")
 		}
-		return ctrl.Result{RequeueAfter: r.errors.recordError(key, r.RequeueDelay)}, err
+		return ctrl.Result{}, err
+	}
+
+	// If the provider ID was not recorded, look for an incomplete provider
+	if app.Status.ProviderID == 0 {
+		incomplete, err := akClient.GetOAuth2ProviderByName(ctx, temporaryName(app))
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("failed to check for incomplete provider: %w", err)
+		}
+		if incomplete != nil {
+			app.Status.ProviderID = incomplete.ID
+		}
 	}
 
 	// Delete the provider from Authentik
@@ -250,7 +244,7 @@ func (r *AuthentikOAuth2ApplicationReconciler) handleDeletion(ctx context.Contex
 				authentikv1alpha1.ReasonDeletionFailed, fmt.Sprintf("Failed to check if provider exists: %v", err)); condErr != nil {
 				logger.Error(condErr, "failed to update status condition")
 			}
-			return ctrl.Result{RequeueAfter: r.errors.recordError(key, r.RequeueDelay)}, fmt.Errorf("failed to check if provider exists: %w", err)
+			return ctrl.Result{}, fmt.Errorf("failed to check if provider exists: %w", err)
 		}
 
 		if existingProvider != nil {
@@ -260,7 +254,7 @@ func (r *AuthentikOAuth2ApplicationReconciler) handleDeletion(ctx context.Contex
 					authentikv1alpha1.ReasonDeletionFailed, fmt.Sprintf("Failed to delete provider: %v", err)); condErr != nil {
 					logger.Error(condErr, "failed to update status condition")
 				}
-				return ctrl.Result{RequeueAfter: r.errors.recordError(key, r.RequeueDelay)}, fmt.Errorf("failed to delete provider from Authentik: %w", err)
+				return ctrl.Result{}, fmt.Errorf("failed to delete provider from Authentik: %w", err)
 			}
 			logger.Info("deleted provider from Authentik", "providerID", app.Status.ProviderID)
 		}
@@ -322,18 +316,25 @@ func (r *AuthentikOAuth2ApplicationReconciler) reconcileProvider(ctx context.Con
 		return nil, fmt.Errorf("provider %q %w", providerName, errNotOwned)
 	}
 
-	logger.Info("creating new OAuth2 provider", "name", providerName)
-	providerInfo, err := akClient.CreateOAuth2Provider(ctx, providerName, opts)
+	// Create it under a temporary name, or continue with one that was created before
+	providerInfo, err := akClient.GetOAuth2ProviderByName(ctx, temporaryName(app))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to check for incomplete provider: %w", err)
+	}
+	if providerInfo == nil {
+		logger.Info("creating new OAuth2 provider", "name", providerName)
+		providerInfo, err = akClient.CreateOAuth2Provider(ctx, temporaryName(app), opts)
+		if err != nil {
+			return nil, err
+		}
 	}
 
-	// Record ownership at once; roll back the provider if that fails
+	// Record ownership before the provider gets its final name
 	app.Status.ProviderID = providerInfo.ID
 	if err := r.Status().Update(ctx, app); err != nil {
-		return nil, errors.Join(fmt.Errorf("failed to record provider ID in status: %w", err), akClient.DeleteOAuth2Provider(ctx, providerInfo.ID))
+		return nil, fmt.Errorf("failed to record provider ID in status: %w", err)
 	}
-	return providerInfo, nil
+	return akClient.UpdateOAuth2Provider(ctx, providerInfo.ID, providerName, opts)
 }
 
 // reconcileOAuth2Application ensures the application exists and is configured correctly
@@ -348,72 +349,15 @@ func (r *AuthentikOAuth2ApplicationReconciler) reconcileOAuth2Application(ctx co
 		GroupBindings:    app.Spec.GroupBindings,
 	}
 
-	logger := log.FromContext(ctx)
-	slug := app.GetSlug()
-
-	// Update only the application that this resource created, matched by its status UID
-	existingApp, err := getOwnedApplication(ctx, akClient, slug, app.Status.ApplicationUID)
-	if err != nil {
-		return nil, err
-	}
-
-	var appInfo *authentik.ApplicationInfo
-	if existingApp != nil {
-		logger.Info("updating existing application", "slug", slug)
-		appInfo, err = akClient.UpdateApplication(ctx, slug, app.Spec.Name, providerID, opts)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		logger.Info("creating new application", "slug", slug)
-		appInfo, err = akClient.CreateApplication(ctx, slug, app.Spec.Name, providerID, opts)
-		if err != nil {
-			return nil, err
-		}
-		// Record ownership at once; roll back the application if that fails
-		app.Status.ApplicationUID = appInfo.UID
-		if err := r.Status().Update(ctx, app); err != nil {
-			return nil, errors.Join(fmt.Errorf("failed to record application UID in status: %w", err), akClient.DeleteApplication(ctx, slug))
-		}
-	}
-
-	if len(opts.GroupBindings) == 0 {
-		return appInfo, nil
-	}
-	if err := akClient.SyncGroupBindings(ctx, appInfo.UID, opts.GroupBindings); err != nil {
-		return nil, fmt.Errorf("failed to sync group bindings: %w", err)
-	}
-	return appInfo, nil
-}
-
-// deleteOwnedApplication deletes the Authentik application only when this resource owns it.
-func deleteOwnedApplication(ctx context.Context, akClient authentik.Client, slug, ownedUID string) error {
-	logger := log.FromContext(ctx)
-
-	existingApp, err := getOwnedApplication(ctx, akClient, slug, ownedUID)
-	if errors.Is(err, errNotOwned) {
-		logger.Info("skipping deletion of application not owned by this resource", "slug", slug)
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if existingApp == nil {
-		return nil
-	}
-
-	if err := akClient.DeleteApplication(ctx, slug); err != nil {
-		return fmt.Errorf("failed to delete application from Authentik: %w", err)
-	}
-	logger.Info("deleted application from Authentik", "slug", slug)
-	return nil
+	return ensureApplication(ctx, akClient, app, app.GetSlug(), app.Spec.Name, providerID, app.Status.ApplicationUID, opts, func(uid string) error {
+		app.Status.ApplicationUID = uid
+		return r.Status().Update(ctx, app)
+	})
 }
 
 // reconcileSecret ensures the Kubernetes secret exists with the correct data
 func (r *AuthentikOAuth2ApplicationReconciler) reconcileSecret(ctx context.Context, app *authentikv1alpha1.AuthentikOAuth2Application, akClient authentik.Client, providerInfo *authentik.ProviderInfo) error {
 	secretName := app.GetSecretName()
-
-	deleteStaleSecret(ctx, r.Client, app, app.Namespace, app.Status.SecretName, secretName)
 
 	// Get OIDC URLs from the Authentik API
 	providerURLs, err := akClient.GetOAuth2ProviderURLs(ctx, providerInfo.ID)
@@ -442,7 +386,12 @@ func (r *AuthentikOAuth2ApplicationReconciler) reconcileSecret(ctx context.Conte
 		return fmt.Errorf("failed to render secret template: %w", err)
 	}
 
-	return reconcileSecretObject(ctx, r.Client, r.Scheme, app, secretName, app.Namespace, secretData, app.Spec.Secret.Labels, app.Spec.Secret.Annotations)
+	if err := reconcileSecretObject(ctx, r.Client, r.Scheme, app, secretName, app.Namespace, secretData, app.Spec.Secret.Labels, app.Spec.Secret.Annotations); err != nil {
+		return err
+	}
+
+	// Delete the old secret last, so that workloads always have credentials
+	return deleteStaleSecret(ctx, r.Client, app, app.Namespace, app.Status.SecretName, secretName)
 }
 
 // setCondition sets a condition on the AuthentikOAuth2Application and updates the status.
@@ -466,9 +415,9 @@ func (r *AuthentikOAuth2ApplicationReconciler) setCondition(ctx context.Context,
 // SetupWithManager sets up the controller with the Manager.
 func (r *AuthentikOAuth2ApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	b := ctrl.NewControllerManagedBy(mgr).
-		For(&authentikv1alpha1.AuthentikOAuth2Application{}).
+		For(&authentikv1alpha1.AuthentikOAuth2Application{}, builder.WithPredicates(ResourcePredicate)).
 		Owns(&corev1.Secret{}).
-		WithOptions(ctrlcontroller.Options{MaxConcurrentReconciles: 2})
+		WithOptions(Options())
 
 	if r.EventChannel != nil {
 		b = b.WatchesRawSource(source.Channel(r.EventChannel, &handler.EnqueueRequestForObject{}))

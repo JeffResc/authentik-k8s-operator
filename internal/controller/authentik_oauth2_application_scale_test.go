@@ -100,7 +100,7 @@ func (m *trackingMockClient) CreateApplication(_ context.Context, slug, name str
 	m.appUIDByName[slug] = uid
 	return &authentik.ApplicationInfo{UID: uid, Slug: slug, Name: name}, nil
 }
-func (m *trackingMockClient) UpdateApplication(_ context.Context, slug, name string, _ int32, _ *authentik.ApplicationOptions) (*authentik.ApplicationInfo, error) {
+func (m *trackingMockClient) UpdateApplication(_ context.Context, _, slug, name string, _ int32, _ *authentik.ApplicationOptions) (*authentik.ApplicationInfo, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.updateAppCalls++

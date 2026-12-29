@@ -18,55 +18,106 @@ import (
 	"github.com/JeffResc/authentik-k8s-operator/internal/authentik"
 )
 
-// reconcileApplication ensures the Authentik application exists and is configured correctly.
-func reconcileApplication(ctx context.Context, akClient authentik.Client, slug, name string, providerID int32, opts *authentik.ApplicationOptions) (*authentik.ApplicationInfo, error) {
+// temporaryName returns the name under which owner creates an object in
+// Authentik. The object gets its final name after its ID is recorded in the
+// status. If the operator stops before that, the temporary name proves that
+// owner created the object. No other resource can claim it: the UID is unique,
+// and a slug cannot contain an underscore.
+func temporaryName(owner client.Object) string {
+	return "creating_" + string(owner.GetUID())
+}
+
+// ensureApplication creates or updates the Authentik application of owner.
+// ownedUID is the UID recorded in the status, and recordUID records a new one.
+//
+// Authentik opens an application without bindings to every user. A new
+// application therefore gets its provider only after its group bindings exist.
+func ensureApplication(ctx context.Context, akClient authentik.Client, owner client.Object, slug, name string, providerID int32, ownedUID string, opts *authentik.ApplicationOptions, recordUID func(uid string) error) (*authentik.ApplicationInfo, error) {
 	logger := log.FromContext(ctx)
 
-	existingApp, err := akClient.GetApplicationBySlug(ctx, slug)
-	if err != nil {
-		return nil, fmt.Errorf("failed to check for existing application: %w", err)
-	}
-
-	var appInfo *authentik.ApplicationInfo
-	if existingApp != nil {
-		logger.Info("updating existing application", "slug", slug)
-		appInfo, err = akClient.UpdateApplication(ctx, slug, name, providerID, opts)
-	} else {
-		logger.Info("creating new application", "slug", slug)
-		appInfo, err = akClient.CreateApplication(ctx, slug, name, providerID, opts)
-	}
+	currentSlug := slug
+	appInfo, err := getOwnedApplication(ctx, akClient, slug, ownedUID)
 	if err != nil {
 		return nil, err
 	}
+	if appInfo == nil {
+		currentSlug = temporaryName(owner)
+		appInfo, err = akClient.GetApplicationBySlug(ctx, currentSlug)
+		if err != nil {
+			return nil, fmt.Errorf("failed to check for incomplete application: %w", err)
+		}
+	}
+	if appInfo == nil {
+		logger.Info("creating new application", "slug", slug)
+		appInfo, err = akClient.CreateApplication(ctx, currentSlug, name, 0, nil)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if appInfo.UID != ownedUID {
+		if err := recordUID(appInfo.UID); err != nil {
+			return nil, fmt.Errorf("failed to record application UID in status: %w", err)
+		}
+	}
 
-	if opts == nil || len(opts.GroupBindings) == 0 {
-		return appInfo, nil
+	if len(opts.GroupBindings) > 0 {
+		if err := akClient.SyncGroupBindings(ctx, appInfo.UID, opts.GroupBindings); err != nil {
+			return nil, fmt.Errorf("failed to sync group bindings: %w", err)
+		}
 	}
-	if err := akClient.SyncGroupBindings(ctx, appInfo.UID, opts.GroupBindings); err != nil {
-		return nil, fmt.Errorf("failed to sync group bindings: %w", err)
+
+	logger.Info("updating application", "slug", slug)
+	return akClient.UpdateApplication(ctx, currentSlug, slug, name, providerID, opts)
+}
+
+// deleteOwnedApplication deletes the Authentik application only when owner owns it.
+func deleteOwnedApplication(ctx context.Context, akClient authentik.Client, owner client.Object, slug, ownedUID string) error {
+	logger := log.FromContext(ctx)
+
+	existing, err := getOwnedApplication(ctx, akClient, slug, ownedUID)
+	if errors.Is(err, errNotOwned) {
+		logger.Info("skipping deletion of application not owned by this resource", "slug", slug)
+	} else if err != nil {
+		return err
 	}
-	return appInfo, nil
+	if existing == nil {
+		slug = temporaryName(owner)
+		existing, err = akClient.GetApplicationBySlug(ctx, slug)
+		if err != nil {
+			return fmt.Errorf("failed to check for incomplete application: %w", err)
+		}
+	}
+	if existing == nil {
+		return nil
+	}
+
+	if err := akClient.DeleteApplication(ctx, slug); err != nil {
+		return fmt.Errorf("failed to delete application from Authentik: %w", err)
+	}
+	logger.Info("deleted application from Authentik", "slug", slug)
+	return nil
 }
 
 // deleteStaleSecret deletes a secret if the name has changed since the last reconciliation.
 // It deletes the old secret only if owner controls it.
-func deleteStaleSecret(ctx context.Context, c client.Client, owner client.Object, namespace, oldName, newName string) {
+func deleteStaleSecret(ctx context.Context, c client.Client, owner client.Object, namespace, oldName, newName string) error {
 	if oldName == "" || oldName == newName {
-		return
+		return nil
 	}
 	logger := log.FromContext(ctx)
 	oldSecret := &corev1.Secret{}
-	if err := c.Get(ctx, types.NamespacedName{Name: oldName, Namespace: namespace}, oldSecret); err == nil {
-		if !metav1.IsControlledBy(oldSecret, owner) {
-			logger.Info("not deleting stale secret that is not controlled by this resource", "name", oldName)
-			return
-		}
-		if err := c.Delete(ctx, oldSecret); err != nil {
-			logger.Error(err, "failed to delete stale secret", "name", oldName)
-		} else {
-			logger.Info("deleted stale secret after name change", "oldName", oldName, "newName", newName)
-		}
+	if err := c.Get(ctx, types.NamespacedName{Name: oldName, Namespace: namespace}, oldSecret); err != nil {
+		return client.IgnoreNotFound(err)
 	}
+	if !metav1.IsControlledBy(oldSecret, owner) {
+		logger.Info("not deleting stale secret that is not controlled by this resource", "name", oldName)
+		return nil
+	}
+	if err := c.Delete(ctx, oldSecret); client.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("failed to delete stale secret %q: %w", oldName, err)
+	}
+	logger.Info("deleted stale secret after name change", "oldName", oldName, "newName", newName)
+	return nil
 }
 
 // reconcileSecretObject creates or updates a Kubernetes secret with the given data,

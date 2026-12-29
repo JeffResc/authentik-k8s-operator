@@ -12,6 +12,8 @@ const bindingsPageSize = 1000
 
 // SyncGroupBindings makes the group bindings of an application match groupNames.
 // It creates missing bindings and deletes group bindings for groups not in the list.
+// It creates before it deletes: Authentik opens an application without bindings to
+// every user, so a failure must not leave the application without bindings.
 // Policy and user bindings are not changed.
 func (c *APIClient) SyncGroupBindings(ctx context.Context, appUID string, groupNames []string) error {
 	wanted := make(map[string]int32, len(groupNames))
@@ -28,6 +30,7 @@ func (c *APIClient) SyncGroupBindings(ctx context.Context, appUID string, groupN
 		return extractAPIError(err, "failed to list policy bindings")
 	}
 
+	var stale []string
 	for _, b := range bindings.GetResults() {
 		group := b.GetGroup()
 		if group == "" {
@@ -37,9 +40,7 @@ func (c *APIClient) SyncGroupBindings(ctx context.Context, appUID string, groupN
 			delete(wanted, group)
 			continue
 		}
-		if _, err := c.api.PoliciesAPI.PoliciesBindingsDestroy(ctx, b.GetPk()).Execute(); err != nil {
-			return extractAPIError(err, "failed to delete policy binding")
-		}
+		stale = append(stale, b.GetPk())
 	}
 
 	for groupPK, order := range wanted {
@@ -47,6 +48,12 @@ func (c *APIClient) SyncGroupBindings(ctx context.Context, appUID string, groupN
 		req.SetGroup(groupPK)
 		if _, _, err := c.api.PoliciesAPI.PoliciesBindingsCreate(ctx).PolicyBindingRequest(*req).Execute(); err != nil {
 			return extractAPIError(err, "failed to create policy binding")
+		}
+	}
+
+	for _, pk := range stale {
+		if _, err := c.api.PoliciesAPI.PoliciesBindingsDestroy(ctx, pk).Execute(); err != nil {
+			return extractAPIError(err, "failed to delete policy binding")
 		}
 	}
 
