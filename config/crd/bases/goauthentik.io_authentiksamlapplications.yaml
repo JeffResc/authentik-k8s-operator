@@ -113,6 +113,7 @@ spec:
                     type: string
                   authorizationFlow:
                     description: AuthorizationFlow is the flow used for authorization
+                    pattern: ^[-a-zA-Z0-9_]+$
                     type: string
                   digestAlgorithm:
                     default: http://www.w3.org/2001/04/xmlenc#sha256
@@ -124,6 +125,7 @@ spec:
                     type: string
                   invalidationFlow:
                     description: InvalidationFlow is the flow used for session invalidation/logout
+                    pattern: ^[-a-zA-Z0-9_]+$
                     type: string
                   issuer:
                     description: Issuer is the EntityID of the IdP. When left empty,
@@ -183,6 +185,7 @@ spec:
                     description: |-
                       Template is a Go template for custom secret data
                       If not specified, a default template is used
+                    maxLength: 65536
                     type: string
                 type: object
               slug:

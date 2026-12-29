@@ -51,6 +51,9 @@ type mockClient struct {
 	deleteAppErr         error
 	syncBindingsErr      error
 	syncBindingsCalls    [][]string
+	hasActiveBindingsRes bool
+	hasActiveBindingsErr error
+	detachProviderCalls  []string
 
 	// SAML provider fields
 	getSAMLProviderByNameRes *authentik.SAMLProviderInfo
@@ -74,6 +77,8 @@ type mockClient struct {
 	createGroupErr      error
 	updateGroupRes      *authentik.GroupInfo
 	updateGroupErr      error
+	isGroupBoundRes     bool
+	isGroupBoundErr     error
 	deleteGroupErr      error
 	createGroupCalls    int
 	updateGroupCalls    int
@@ -164,6 +169,11 @@ func (m *mockClient) UpdateApplication(_ context.Context, _, _, _ string, _ int3
 	return m.updateAppRes, m.updateAppErr
 }
 
+func (m *mockClient) DetachProvider(_ context.Context, slug string) error {
+	m.detachProviderCalls = append(m.detachProviderCalls, slug)
+	return nil
+}
+
 func (m *mockClient) DeleteApplication(context.Context, string) error {
 	return m.deleteAppErr
 }
@@ -171,6 +181,10 @@ func (m *mockClient) DeleteApplication(context.Context, string) error {
 func (m *mockClient) SyncGroupBindings(_ context.Context, _ string, groupNames []string) error {
 	m.syncBindingsCalls = append(m.syncBindingsCalls, groupNames)
 	return m.syncBindingsErr
+}
+
+func (m *mockClient) HasActiveBindings(context.Context, string) (bool, error) {
+	return m.hasActiveBindingsRes, m.hasActiveBindingsErr
 }
 
 func (m *mockClient) GetGroupByUID(context.Context, string) (*authentik.GroupInfo, error) {
@@ -192,6 +206,10 @@ func (m *mockClient) UpdateGroup(_ context.Context, uid string, opts *authentik.
 	m.lastUpdatedGroupUID = uid
 	m.lastGroupOpts = opts
 	return m.updateGroupRes, m.updateGroupErr
+}
+
+func (m *mockClient) IsGroupBound(context.Context, string) (bool, error) {
+	return m.isGroupBoundRes, m.isGroupBoundErr
 }
 
 func (m *mockClient) DeleteGroup(context.Context, string) error {

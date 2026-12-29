@@ -82,12 +82,34 @@ func ensureApplication(ctx context.Context, akClient authentik.Client, owner cli
 
 	if len(opts.GroupBindings) > 0 {
 		if err := akClient.SyncGroupBindings(ctx, appInfo.UID, opts.GroupBindings); err != nil {
-			return nil, fmt.Errorf("failed to sync group bindings: %w", err)
+			return nil, errors.Join(fmt.Errorf("failed to sync group bindings: %w", err), closeUnboundApplication(ctx, akClient, appInfo))
 		}
 	}
 
 	logger.Info("updating application", "slug", slug)
 	return akClient.UpdateApplication(ctx, currentSlug, slug, name, providerID, opts)
+}
+
+// closeUnboundApplication detaches the provider from an application that has no
+// active binding. Authentik deletes the bindings of a deleted group, which opens
+// an application that was bound only to that group. The next successful reconcile
+// attaches the provider again.
+func closeUnboundApplication(ctx context.Context, akClient authentik.Client, app *authentik.ApplicationInfo) error {
+	if !app.HasProvider {
+		return nil
+	}
+	bound, err := akClient.HasActiveBindings(ctx, app.UID)
+	if err != nil {
+		return fmt.Errorf("failed to check for application bindings: %w", err)
+	}
+	if bound {
+		return nil
+	}
+	if err := akClient.DetachProvider(ctx, app.Slug); err != nil {
+		return err
+	}
+	log.FromContext(ctx).Info("detached the provider from an application without bindings", "slug", app.Slug)
+	return nil
 }
 
 // deleteOwnedApplication deletes the Authentik application only when owner owns

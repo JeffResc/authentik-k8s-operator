@@ -151,6 +151,12 @@ Available template variables:
 - `.Slug` - Application slug
 - `.Name` - Application display name
 
+A template has these limits. They also apply to `AuthentikSAMLApplication`:
+- The template can have a maximum of 64 KiB, and it must not call itself.
+- The rendered output and the total size of the secret values can each have a maximum of 1 MiB.
+- The strings that `print`, `printf`, `println`, `html`, `js` and `urlquery` return can have a total maximum of 1 MiB.
+- The rendered output must be a flat list of `key: value` pairs, with a maximum of 1024 keys.
+
 ### Groups
 
 Create an `AuthentikGroup` resource to manage an Authentik user group:
@@ -176,6 +182,7 @@ The operator writes the attribute `goauthentik.io/owner: <namespace>/<name>` on 
 - If a group with the same name exists and does not have this owner value, the operator does not adopt it. The CR becomes `Ready=False` and the operator does not change the group.
 - The operator does not trust `status.groupUid` alone. The group with that UID must also have the owner value.
 - On deletion with `deletionPolicy: Delete`, the operator does not delete a group that does not have the owner value. It records a `NotOwned` event and removes the finalizer.
+- On deletion with `deletionPolicy: Delete`, the operator does not delete a group that still has bindings in Authentik. Authentik deletes the bindings together with the group, and an application without bindings is open to every user. The CR stays and becomes `Ready=False` with reason `DeletionFailed`. To continue, remove the bindings, delete the applications that use the group, or set `deletionPolicy: Retain`. The operator tries again after a maximum of 10 minutes.
 
 To bring an existing group under management (for example, a group that an earlier operator version created or adopted), an Authentik administrator must add the attribute `goauthentik.io/owner: <namespace>/<name>` to the group in Authentik. Do this only for groups that the CR is permitted to control.
 
@@ -197,7 +204,7 @@ To bring an existing group under management (for example, a group that an earlie
 | `metaDescription` | string | No | - | Application description |
 | `metaPublisher` | string | No | - | Application publisher |
 | `openInNewTab` | bool | No | `true` | Open in new browser tab |
-| `groupBindings` | []string | No | - | Authentik group names allowed to access the app. When set, the operator owns the app's group bindings: it adds missing ones and removes others. Policy and user bindings are not changed. |
+| `groupBindings` | []string | No | - | Authentik group names allowed to access the app. When set, the operator owns the app's group bindings: it adds missing ones and removes others. Policy and user bindings are not changed. If the operator cannot sync the bindings (for example, because a group does not exist) and the app has no active binding, it detaches the provider. Then no user can sign in until the sync succeeds. |
 | `provider` | OAuth2ProviderSpec | Yes | - | OAuth2 provider configuration |
 | `secret` | SecretSpec | No | - | Output secret configuration |
 
@@ -205,8 +212,8 @@ To bring an existing group under management (for example, a group that an earlie
 
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
-| `authorizationFlow` | string | Yes | - | Slug of the authorization flow |
-| `invalidationFlow` | string | Yes | - | Slug of the invalidation/logout flow |
+| `authorizationFlow` | string | Yes | - | Slug of the authorization flow. Only letters, digits, hyphens and underscores are permitted. |
+| `invalidationFlow` | string | Yes | - | Slug of the invalidation/logout flow. Only letters, digits, hyphens and underscores are permitted. |
 | `redirectUris` | []string | Yes | - | Allowed redirect URIs |
 | `scopes` | []string | No | `["openid","profile","email"]` | Scope names to enable (looked up by name) |
 | `clientType` | string | No | `confidential` | `confidential` or `public` |
@@ -227,7 +234,7 @@ To bring an existing group under management (for example, a group that an earlie
 | `name` | string | No | `{metadata.name}-oauth` | Secret name. If a Secret with this name exists and this resource does not control it, reconciliation fails with `SecretError` and the Secret is not changed. |
 | `labels` | map[string]string | No | - | Additional labels |
 | `annotations` | map[string]string | No | - | Additional annotations |
-| `template` | string | No | See above | Go template for secret data |
+| `template` | string | No | See above | Go template for secret data. See [Custom Secret Template](#custom-secret-template) for the limits. |
 
 ### AuthentikGroupSpec
 

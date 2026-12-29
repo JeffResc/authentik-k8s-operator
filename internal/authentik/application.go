@@ -11,9 +11,10 @@ import (
 
 // ApplicationInfo contains information about an Authentik application
 type ApplicationInfo struct {
-	UID  string
-	Slug string
-	Name string
+	UID         string
+	Slug        string
+	Name        string
+	HasProvider bool
 }
 
 // GetApplicationBySlug retrieves an application by its slug
@@ -26,11 +27,7 @@ func (c *APIClient) GetApplicationBySlug(ctx context.Context, slug string) (*App
 		return nil, fmt.Errorf("failed to get application: %w", err)
 	}
 
-	return &ApplicationInfo{
-		UID:  app.Pk,
-		Slug: app.Slug,
-		Name: app.Name,
-	}, nil
+	return appInfoFromResponse(app), nil
 }
 
 // ApplicationOptions contains optional settings for application creation/update
@@ -86,9 +83,10 @@ func buildApplicationRequest(name, slug string, providerID int32, opts *Applicat
 
 func appInfoFromResponse(app *api.Application) *ApplicationInfo {
 	return &ApplicationInfo{
-		UID:  app.Pk,
-		Slug: app.Slug,
-		Name: app.Name,
+		UID:         app.Pk,
+		Slug:        app.Slug,
+		Name:        app.Name,
+		HasProvider: app.Provider.Get() != nil,
 	}
 }
 
@@ -120,6 +118,16 @@ func (c *APIClient) UpdateApplication(ctx context.Context, currentSlug, slug, na
 	}
 
 	return appInfoFromResponse(app), nil
+}
+
+// DetachProvider removes the provider from an application, so no user can sign in to it
+func (c *APIClient) DetachProvider(ctx context.Context, slug string) error {
+	req := api.NewPatchedApplicationRequest()
+	req.SetProviderNil()
+	if _, _, err := c.api.CoreAPI.CoreApplicationsPartialUpdate(ctx, slug).PatchedApplicationRequest(*req).Execute(); err != nil {
+		return extractAPIError(err, "failed to detach provider from application")
+	}
+	return nil
 }
 
 // DeleteApplication deletes an application by slug

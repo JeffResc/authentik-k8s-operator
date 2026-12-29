@@ -8,10 +8,12 @@ import (
 type SAMLProviderSpec struct {
 	// AuthorizationFlow is the flow used for authorization
 	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:Pattern=`^[-a-zA-Z0-9_]+$`
 	AuthorizationFlow string `json:"authorizationFlow"`
 
 	// InvalidationFlow is the flow used for session invalidation/logout
 	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:Pattern=`^[-a-zA-Z0-9_]+$`
 	InvalidationFlow string `json:"invalidationFlow"`
 
 	// ACSUrl is the Assertion Consumer Service URL where Authentik sends SAML responses

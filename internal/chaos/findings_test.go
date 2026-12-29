@@ -52,6 +52,76 @@ func TestUnknownGroup_NeverOpensApplication(t *testing.T) {
 	}))
 }
 
+// Authentik deletes the bindings of a group together with the group. The
+// operator must keep a group that an application still uses.
+func TestGroupDeletion_NeverOpensApplication(t *testing.T) {
+	for _, app := range []client.Object{newOAuth2App("web", "team"), newSAMLApp("web", "team")} {
+		t.Run(fmt.Sprintf("%T", app), func(t *testing.T) {
+			requireNone(t, simulate(t, func(e *env) []string {
+				op := e.startOperator()
+				defer op.stop()
+				group := newGroup("team")
+				e.create(group, app)
+				time.Sleep(settleTime)
+				if d := e.divergence(); len(d) > 0 {
+					return d
+				}
+
+				e.delete(group)
+				if open := applicationOpenDuring(e, "web", time.Hour); open != nil {
+					return open
+				}
+
+				e.delete(app)
+				time.Sleep(settleTime)
+				return e.divergence()
+			}))
+		})
+	}
+}
+
+// If the last bound group disappears from Authentik, the operator must close the
+// application, and open it to the group again when the group is back.
+func TestGroupLostInAuthentik_ClosesApplication(t *testing.T) {
+	for _, app := range []client.Object{newOAuth2App("web", "staff"), newSAMLApp("web", "staff")} {
+		t.Run(fmt.Sprintf("%T", app), func(t *testing.T) {
+			requireNone(t, simulate(t, func(e *env) []string {
+				op := e.startOperator()
+				defer op.stop()
+				e.create(app)
+				time.Sleep(settleTime)
+
+				e.authentik.deleteGroup("staff")
+				time.Sleep(settleTime)
+				if open := applicationOpenDuring(e, "web", time.Hour); open != nil {
+					return open
+				}
+
+				e.authentik.addGroup("staff")
+				time.Sleep(settleTime)
+				return e.divergence()
+			}))
+		})
+	}
+}
+
+// An application that is still bound to another group must keep its provider.
+func TestOneOfTwoGroupsLostInAuthentik_KeepsProvider(t *testing.T) {
+	requireNone(t, simulate(t, func(e *env) []string {
+		op := e.startOperator()
+		defer op.stop()
+		e.create(newOAuth2App("web", "staff", "admins"))
+		time.Sleep(settleTime)
+
+		e.authentik.deleteGroup("staff")
+		time.Sleep(settleTime)
+		if app := e.authentik.find(&e.authentik.apps, "slug", "web"); len(app) != 1 || app[0]["provider"] == nil {
+			return []string{"application lost its provider"}
+		}
+		return nil
+	}))
+}
+
 // applicationOpenDuring samples Authentik every second and reports for how
 // long the application had a provider but no binding.
 func applicationOpenDuring(e *env, slug string, d time.Duration) []string {
