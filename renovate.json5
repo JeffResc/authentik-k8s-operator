@@ -1,6 +1,10 @@
 {
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
-  extends: ["config:recommended", "github>JeffResc/nix-common//config/automerge.json5"],
+  extends: ["config:recommended"],
+  // Automerge rules copied from the nix-common preset, because Renovate can't
+  // load a preset from that private repo in this public one. Renovate does the
+  // merge itself once every check on the PR passes.
+  platformAutomerge: false,
   customManagers: [
     {
       customType: "regex",
@@ -24,6 +28,17 @@
     },
   ],
   packageRules: [
+    {
+      description: "Automerge minor, patch, digest and pin updates, and lock file maintenance, once all checks are green.",
+      matchUpdateTypes: ["minor", "patch", "pin", "pinDigest", "digest", "lockFileMaintenance"],
+      automerge: true,
+    },
+    {
+      description: "Under semver a 0.x minor bump may break the API, so it stays manual like a major.",
+      matchUpdateTypes: ["minor"],
+      matchCurrentVersion: "/^v?0\\./",
+      automerge: false,
+    },
     {
       groupName: "kubernetes",
       matchManagers: ["gomod"],
