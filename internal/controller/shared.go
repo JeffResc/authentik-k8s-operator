@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -25,6 +26,25 @@ import (
 // and a slug cannot contain an underscore.
 func temporaryName(owner client.Object) string {
 	return "creating_" + string(owner.GetUID())
+}
+
+// discardDuplicate handles recordErr, a failure to record a created object in
+// the status of owner. If another operator recorded a different object at the
+// same time, nothing refers to the created one, so discardDuplicate deletes it.
+// In all other cases it keeps the object: the next reconcile, or the deletion of
+// owner, finds it by its temporary name. It reads the current state of owner into
+// latest and not into owner, so the caller cannot overwrite the other status.
+func discardDuplicate(ctx context.Context, c client.Client, owner, latest client.Object, recordErr error, isDuplicate func() bool, deleteObject func() error) error {
+	if !apierrors.IsConflict(recordErr) {
+		return recordErr
+	}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(owner), latest); err != nil {
+		return errors.Join(recordErr, err)
+	}
+	if latest.GetUID() != owner.GetUID() || !isDuplicate() {
+		return recordErr
+	}
+	return errors.Join(recordErr, deleteObject())
 }
 
 // ensureApplication creates or updates the Authentik application of owner.
@@ -70,7 +90,8 @@ func ensureApplication(ctx context.Context, akClient authentik.Client, owner cli
 	return akClient.UpdateApplication(ctx, currentSlug, slug, name, providerID, opts)
 }
 
-// deleteOwnedApplication deletes the Authentik application only when owner owns it.
+// deleteOwnedApplication deletes the Authentik application only when owner owns
+// it. It also deletes an incomplete application that a crash left behind.
 func deleteOwnedApplication(ctx context.Context, akClient authentik.Client, owner client.Object, slug, ownedUID string) error {
 	logger := log.FromContext(ctx)
 
@@ -80,21 +101,24 @@ func deleteOwnedApplication(ctx context.Context, akClient authentik.Client, owne
 	} else if err != nil {
 		return err
 	}
-	if existing == nil {
-		slug = temporaryName(owner)
-		existing, err = akClient.GetApplicationBySlug(ctx, slug)
-		if err != nil {
-			return fmt.Errorf("failed to check for incomplete application: %w", err)
+	if existing != nil {
+		if err := akClient.DeleteApplication(ctx, slug); err != nil {
+			return fmt.Errorf("failed to delete application from Authentik: %w", err)
 		}
-	}
-	if existing == nil {
-		return nil
+		logger.Info("deleted application from Authentik", "slug", slug)
 	}
 
-	if err := akClient.DeleteApplication(ctx, slug); err != nil {
-		return fmt.Errorf("failed to delete application from Authentik: %w", err)
+	incomplete, err := akClient.GetApplicationBySlug(ctx, temporaryName(owner))
+	if err != nil {
+		return fmt.Errorf("failed to check for incomplete application: %w", err)
 	}
-	logger.Info("deleted application from Authentik", "slug", slug)
+	if incomplete == nil {
+		return nil
+	}
+	if err := akClient.DeleteApplication(ctx, temporaryName(owner)); err != nil {
+		return fmt.Errorf("failed to delete incomplete application from Authentik: %w", err)
+	}
+	logger.Info("deleted incomplete application from Authentik", "slug", temporaryName(owner))
 	return nil
 }
 

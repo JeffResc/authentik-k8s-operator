@@ -66,7 +66,7 @@ The Kubernetes secret is cleaned up automatically via owner references (garbage 
 
 ## Failure Safety
 
-- **Creation**: The operator creates a provider or an application under the temporary name `creating_<CR UID>` and records its ID in the status. Then it sets the final name. After a crash, the temporary name identifies the object, so the operator can continue or delete it
+- **Creation**: The operator creates a provider or an application under the temporary name `creating_<CR UID>` and records its ID in the status. Then it sets the final name. After a crash, the temporary name identifies the object, so the operator can continue or delete it. If two operators create the same object at the same time, the one that cannot record its ID deletes its duplicate
 - **Group bindings**: Authentik opens an application without bindings to every user. A new application gets its provider only after its bindings exist. For a change, the operator creates new bindings before it deletes old ones
 - **Secret rename**: The operator deletes the old secret only after the new one exists
 - **API client**: All controllers share one client, which limits requests to 10 per second. An attempt times out after 30 seconds. A 404 response that does not come from Authentik, or an empty success response, is an error
