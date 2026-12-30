@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.12](https://github.com/JeffResc/authentik-k8s-operator/compare/v0.2.11...v0.2.12) (2026-12-30)
+
+
+### Miscellaneous
+
+* **renovate:** batch non-major updates into one weekly pull request ([9d6bc97](https://github.com/JeffResc/authentik-k8s-operator/commit/9d6bc97f2f034c45dc0e87d5d878ce6c02091d0f))
+* **renovate:** batch non-major updates into one weekly pull request ([8fa0b0e](https://github.com/JeffResc/authentik-k8s-operator/commit/8fa0b0e5687d67f301daee2438099ee561626e95))
+
 ## [0.2.11](https://github.com/JeffResc/authentik-k8s-operator/compare/v0.2.10...v0.2.11) (2026-12-29)
 
 
